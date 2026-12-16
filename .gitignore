@@ -10,3 +10,12 @@ local.properties
 !.env.example
 captures/
 .cxx/
+
+# From the app
+*.iml
+.gradle/
+local.properties
+build/
+.idea/
+.cxx/
+captures/
