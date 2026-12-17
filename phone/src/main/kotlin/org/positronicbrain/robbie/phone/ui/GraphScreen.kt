@@ -9,6 +9,8 @@ import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -47,6 +49,7 @@ import androidx.compose.ui.unit.dp
 import org.positronicbrain.robbie.core.BeliefGraph
 import org.positronicbrain.robbie.core.GraphNode
 import org.positronicbrain.robbie.core.GraphPoint
+import org.positronicbrain.robbie.core.entityKindName
 import org.positronicbrain.robbie.core.graphEdgeCaption
 import org.positronicbrain.robbie.core.graphNodeName
 import org.positronicbrain.robbie.core.nearestPoint
@@ -56,6 +59,7 @@ const val GRAPH_AREA = 1000f
 
 private val ClaimColor = Color(0xFF16C7D9)
 private val EvidenceColor = Color(0xFFF4B942)
+private val EntityColor = Color(0xFF8B5CF6)
 
 /**
  * How what the brain believes hangs together: claims, the notes they rest on, and missions.
@@ -145,16 +149,24 @@ private fun nodeColor(kind: String): Color = when (kind) {
     "claim" -> ClaimColor
     "evidence" -> EvidenceColor
     "mission" -> MaterialTheme.colorScheme.onSurface
+    "entity" -> EntityColor
     else -> MaterialTheme.colorScheme.outline
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Legend() {
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        listOf("claim" to "Claim", "evidence" to "Note or file", "mission" to "Mission").forEach {
+        listOf(
+            "claim" to "Claim",
+            "evidence" to "Note",
+            "entity" to "Person, place…",
+            "mission" to "Mission",
+        ).forEach {
             (kind, name) ->
             val color = nodeColor(kind)
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -191,6 +203,7 @@ private fun GraphCanvas(
         "depends_on" to ClaimColor,
         "contradicts" to MaterialTheme.colorScheme.error,
         "in_mission" to MaterialTheme.colorScheme.outlineVariant,
+        "mentions" to EntityColor.copy(alpha = 0.6f),
     )
     val fallbackEdge = MaterialTheme.colorScheme.outlineVariant
     val ring = MaterialTheme.colorScheme.primary
@@ -303,7 +316,8 @@ private fun GraphPanel(
             items(top, key = { it.first.id }) { (node, lines) ->
                 NodeRow(
                     title = node.label,
-                    caption = "${graphNodeName(node.kind)} · $lines " +
+                    caption = (if (node.kind == "entity") entityKindName(node.detail) else graphNodeName(node.kind)) +
+                        " · $lines " +
                         if (lines == 1) "connection" else "connections",
                     color = nodeColor(node.kind),
                     onClick = { onSelect(node.id) },
@@ -318,7 +332,13 @@ private fun GraphPanel(
                     buildList {
                         add(graphNodeName(selected.kind))
                         selected.detail?.let {
-                            add(if (selected.kind == "evidence") sourceLabel(it) else it.replace('_', ' '))
+                            add(
+                                when (selected.kind) {
+                                    "evidence" -> sourceLabel(it)
+                                    "entity" -> entityKindName(it)
+                                    else -> it.replace('_', ' ')
+                                },
+                            )
                         }
                         selected.at?.let { add(dayLabel(it)) }
                     }.joinToString(" · "),

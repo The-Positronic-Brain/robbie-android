@@ -602,7 +602,8 @@ data class BeliefGraph(
         }
         return nodes.map { it to (degree[it.id] ?: 0) }
             .filter { it.second > 0 }
-            // On a tie, claims before missions before notes: the claims are what this is about.
+            // On a tie, the people and projects first, then claims, missions and notes: a person
+            // or project that many claims name is the most useful way into the graph.
             .sortedWith(
                 compareByDescending<Pair<GraphNode, Int>> { it.second }
                     .thenBy { KIND_ORDER.indexOf(it.first.kind).let { i -> if (i < 0) KIND_ORDER.size else i } }
@@ -612,14 +613,24 @@ data class BeliefGraph(
     }
 }
 
-private val KIND_ORDER = listOf("claim", "mission", "evidence")
+private val KIND_ORDER = listOf("entity", "claim", "mission", "evidence")
 
 /** What a point is, in words. */
 fun graphNodeName(kind: String): String = when (kind) {
     "claim" -> "Claim you accepted"
     "evidence" -> "Note or file it rests on"
     "mission" -> "Mission"
+    "entity" -> "Named in your claims"
     else -> kind
+}
+
+/** What an entity is, from its `detail`: person, organization, project or place. */
+fun entityKindName(detail: String?): String = when (detail) {
+    "person" -> "Person"
+    "organization" -> "Organization"
+    "project" -> "Project"
+    "place" -> "Place"
+    else -> detail ?: "Named"
 }
 
 /**
@@ -633,9 +644,15 @@ fun graphEdgeName(kind: String, outgoing: Boolean): String {
         "depends_on" -> "rests on"
         "contradicts" -> "contradicts"
         "in_mission" -> "belongs to"
+        "mentions" -> if (outgoing) "names" else "named by"
         else -> kind.replace('_', ' ')
     }
-    return if (outgoing) name else "$name this:"
+    return when {
+        outgoing -> name
+        // "Named by: <claim>" reads better from the entity than "named by this:".
+        kind == "mentions" -> "$name:"
+        else -> "$name this:"
+    }
 }
 
 /**

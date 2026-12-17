@@ -89,6 +89,21 @@ class GraphTest {
     }
 
     @Test
+    fun `an entity reads as named by its claims, and its claims as naming it`() {
+        val g = BeliefGraph(
+            nodes = listOf(
+                GraphNode("c", "claim", "Mariana owns the rollout", "s"),
+                GraphNode("p", "entity", "Mariana", "s", detail = "person"),
+            ),
+            edges = listOf(GraphEdge("c", "p", "mentions")),
+        )
+        assertEquals("Named by:", graphEdgeCaption(g.neighbours("p").single().edge, outgoing = false))
+        assertEquals("Names", graphEdgeCaption(g.neighbours("c").single().edge, outgoing = true))
+        assertEquals("Person", entityKindName("person"))
+        assertEquals("p", g.mostConnected(1).single().first.id)
+    }
+
+    @Test
     fun `a line to a point the server did not send is skipped`() {
         assertEquals(listOf("c1"), graph.neighbours("c2").map { it.other.id })
     }

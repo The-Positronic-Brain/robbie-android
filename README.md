@@ -229,7 +229,9 @@ the notes and files each one rests on, the missions they belong to, and what dep
 contradicts what. Evidence that counts against a claim is drawn in red. Pinch to zoom, drag to
 move, tap a point to read everything one line away as text — each of which can be tapped in
 turn, and a voice note from this phone opens from there. With nothing picked, the panel lists
-the most connected points, so the graph can be walked without hitting a dot. It is read live
+the most connected points, so the graph can be walked without hitting a dot. People, organisations,
+projects and places named by your claims are drawn in purple, so two notes about the same
+person meet at that person (core ADR 0025; older servers simply send none). It is read live
 from the server (`GET /v1/graph`, core 0.1.2 or later) and laid out the same way as in the web
 app, so the same graph lands in the same place on every visit.
 

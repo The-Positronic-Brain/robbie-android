@@ -265,6 +265,9 @@ class BrainClient(
                         query = mapOf(
                             "space_ids" to spaceIds.joinToString(","),
                             "limit" to limit.coerceIn(1, 500).toString(),
+                            // People, projects and places as points of their own. A server from
+                            // before entities ignores the parameter and the graph is as before.
+                            "entities" to "true",
                         ),
                     ),
                 )
