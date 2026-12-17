@@ -252,6 +252,29 @@ class BrainClient(
         Beliefs.serializer(),
     )
 
+    /**
+     * How what the brain believes hangs together (`GET /v1/graph`): the newest [limit] claims,
+     * what they rest on, and the missions they belong to. Read-only.
+     */
+    suspend fun beliefGraph(spaceIds: List<String>, limit: Int = 200): BeliefGraph = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "graph",
+                        query = mapOf(
+                            "space_ids" to spaceIds.joinToString(","),
+                            "limit" to limit.coerceIn(1, 500).toString(),
+                        ),
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        BeliefGraph.serializer(),
+    )
+
     /** Search the spaces this phone can see (§12.1). Online only: there is no local index. */
     suspend fun search(query: String, spaceIds: List<String>, limit: Int = 20): SearchResponse {
         val payload = json.encodeToString(

@@ -540,3 +540,114 @@ fun sharedDraft(subject: String?, text: String?): Pair<String, String>? {
     val title = subject?.trim()?.split(Regex("\\s+"))?.joinToString(" ").orEmpty()
     return title.take(200) to body
 }
+
+/**
+ * How what the brain believes hangs together: `GET /v1/graph`.
+ *
+ * Claims, the notes and files they rest on, and the missions they belong to, as points; what
+ * supports, refutes, depends on or contradicts what, as lines. Kinds are kept as strings so a
+ * server that learns a new one does not break an older phone: an unknown kind is drawn plainly
+ * and named by its wire value.
+ */
+@Serializable
+data class GraphNode(
+    val id: String,
+    val kind: String,
+    val label: String,
+    @SerialName("space_id") val spaceId: String,
+    /** Claim type, evidence source type, or mission state. */
+    val detail: String? = null,
+    val at: String? = null,
+)
+
+@Serializable
+data class GraphEdge(
+    val source: String,
+    val target: String,
+    val kind: String,
+    val detail: String? = null,
+)
+
+/** A line seen from one of its ends: [outgoing] when the point being read is the source. */
+data class GraphNeighbour(val edge: GraphEdge, val other: GraphNode, val outgoing: Boolean)
+
+@Serializable
+data class BeliefGraph(
+    val nodes: List<GraphNode> = emptyList(),
+    val edges: List<GraphEdge> = emptyList(),
+    /** More claims exist than the server sent; the newest were kept. */
+    val truncated: Boolean = false,
+) {
+    /**
+     * Everything one line away from [id], as text: the picture is never the only way to read
+     * the graph. Lines to points the server did not send are skipped rather than shown blank.
+     */
+    fun neighbours(id: String): List<GraphNeighbour> {
+        val byId = nodes.associateBy { it.id }
+        return edges.mapNotNull { edge ->
+            when (id) {
+                edge.source -> byId[edge.target]?.let { GraphNeighbour(edge, it, outgoing = true) }
+                edge.target -> byId[edge.source]?.let { GraphNeighbour(edge, it, outgoing = false) }
+                else -> null
+            }
+        }
+    }
+
+    /** The most connected points first, a way in for someone who cannot pick one out by eye. */
+    fun mostConnected(max: Int): List<Pair<GraphNode, Int>> {
+        val degree = HashMap<String, Int>()
+        for (edge in edges) {
+            degree[edge.source] = (degree[edge.source] ?: 0) + 1
+            degree[edge.target] = (degree[edge.target] ?: 0) + 1
+        }
+        return nodes.map { it to (degree[it.id] ?: 0) }
+            .filter { it.second > 0 }
+            // On a tie, claims before missions before notes: the claims are what this is about.
+            .sortedWith(
+                compareByDescending<Pair<GraphNode, Int>> { it.second }
+                    .thenBy { KIND_ORDER.indexOf(it.first.kind).let { i -> if (i < 0) KIND_ORDER.size else i } }
+                    .thenBy { it.first.label },
+            )
+            .take(max)
+    }
+}
+
+private val KIND_ORDER = listOf("claim", "mission", "evidence")
+
+/** What a point is, in words. */
+fun graphNodeName(kind: String): String = when (kind) {
+    "claim" -> "Claim you accepted"
+    "evidence" -> "Note or file it rests on"
+    "mission" -> "Mission"
+    else -> kind
+}
+
+/**
+ * What a line says, read from the end being looked at. "This note supports X" from the note,
+ * "Supports this: the note" from the claim — the same words the web app uses.
+ */
+fun graphEdgeName(kind: String, outgoing: Boolean): String {
+    val name = when (kind) {
+        "supports" -> "supports"
+        "refutes" -> "counts against"
+        "depends_on" -> "rests on"
+        "contradicts" -> "contradicts"
+        "in_mission" -> "belongs to"
+        else -> kind.replace('_', ' ')
+    }
+    return if (outgoing) name else "$name this:"
+}
+
+/**
+ * A line in words, with its qualifier when it adds something: `detail` is the support type,
+ * dependency type or contradiction status, which for plain support just repeats the kind.
+ */
+fun graphEdgeCaption(edge: GraphEdge, outgoing: Boolean): String {
+    val name = graphEdgeName(edge.kind, outgoing).replaceFirstChar { it.uppercase() }
+    val detail = edge.detail?.trim()?.replace('_', ' ')
+    return when {
+        detail.isNullOrEmpty() || detail == edge.kind.replace('_', ' ') -> name
+        name.endsWith(":") -> "${name.dropLast(1)} ($detail):"
+        else -> "$name ($detail)"
+    }
+}
