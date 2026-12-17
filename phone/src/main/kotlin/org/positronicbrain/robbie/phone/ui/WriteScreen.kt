@@ -35,14 +35,18 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun WriteScreen(
     onBack: () -> Unit,
-    /** Called with a callback the caller runs once the note is stored on this phone. */
-    onSave: (title: String, text: String, done: () -> Unit) -> Unit,
+    /**
+     * Called with a callback the caller runs exactly once: null when the note is stored on this
+     * phone, or the reason it is not.
+     */
+    onSave: (title: String, text: String, done: (error: String?) -> Unit) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var text by rememberSaveable { mutableStateOf("") }
     // While the write is in flight: Save cannot be pressed twice, and the text stays on screen.
     // Not saveable: after a restart there is no write in flight to wait for.
     var saving by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
         topBar = {
@@ -53,7 +57,11 @@ fun WriteScreen(
                     TextButton(
                         onClick = {
                             saving = true
-                            onSave(title, text) { saving = false }
+                            error = null
+                            onSave(title, text) { failure ->
+                                saving = false
+                                error = failure
+                            }
                         },
                         enabled = text.isNotBlank() && !saving,
                     ) {
@@ -84,6 +92,13 @@ fun WriteScreen(
                 label = { Text("What do you want to remember?") },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
+            error?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             Text(
                 "Saved on this phone first, and sent when there is a connection. Markdown works.",
                 style = MaterialTheme.typography.bodySmall,

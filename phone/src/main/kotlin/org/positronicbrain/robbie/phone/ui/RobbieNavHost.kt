@@ -136,16 +136,21 @@ fun RobbieNavHost(
             )
         }
 
-        composable(Routes.WRITE) {
+        composable(Routes.WRITE) { entry ->
             WriteScreen(
                 onBack = { navController.popBackStack() },
                 onSave = { title, text, done ->
-                    val accepted = model.writeNote(title, text) {
-                        done()
-                        navController.popBackStack()
+                    model.writeNote(title, text) { error ->
+                        done(error)
+                        // Close only this editor, and only if it is still the screen showing.
+                        // A save that finishes after the person already went back must not pop
+                        // whatever they are looking at now.
+                        if (error == null &&
+                            navController.currentBackStackEntry?.id == entry.id
+                        ) {
+                            navController.popBackStack()
+                        }
                     }
-                    // Nothing was stored (not paired yet): stay, with the text, and say why.
-                    if (!accepted) done()
                 },
             )
         }

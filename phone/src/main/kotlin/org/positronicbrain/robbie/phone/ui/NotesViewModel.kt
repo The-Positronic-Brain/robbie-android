@@ -553,36 +553,49 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     /**
      * Save a typed note (§11.2, §17.3). Queued first, like a recording, so it is kept with no
-     * signal. Returns false, and stores nothing, when there is nowhere to put it yet.
+     * signal.
      *
-     * [onStored] runs only once the row is on disk. The editor waits for it before closing:
-     * closing first would discard the text on screen while the write was still in flight, and a
-     * process killed in that window would lose the note entirely.
+     * [onResult] is called exactly once: with null when the note is on disk, or with the reason
+     * it is not. The editor waits for it before closing — closing first discarded the text while
+     * the write was in flight — and stays open, text intact, on any failure.
      */
-    fun writeNote(title: String, text: String, onStored: () -> Unit): Boolean {
+    fun writeNote(title: String, text: String, onResult: (error: String?) -> Unit) {
         val spaceId = _state.value.spaceId
-        if (spaceId == null) {
-            _state.value = _state.value.copy(
-                error = "No space to write into. Pair this phone with your Brain Server first.",
-            )
-            return false
+        when {
+            spaceId == null -> {
+                onResult("No space to write into. Pair this phone with your Brain Server first.")
+                return
+            }
+            text.isBlank() -> {
+                onResult("There is nothing to save.")
+                return
+            }
         }
-        if (text.isBlank()) return false
         viewModelScope.launch {
-            commands.insert(textCaptureCommand(spaceId, text, title))
-            onStored()
-            val result = app.commands.drain()
-            if (result.deferred > 0) UploadWorker.enqueue(app)
+            val stored = runCatching { commands.insert(textCaptureCommand(spaceId!!, text, title)) }
+            stored.exceptionOrNull()?.let {
+                onResult("Could not save the note on this phone: ${it.message ?: "storage error"}")
+                return@launch
+            }
+            onResult(null)
+
+            // Sending is the optimisation, not the promise: the note is already kept.
+            val result = runCatching { app.commands.drain() }.getOrNull()
+            if (result == null || result.deferred > 0) UploadWorker.enqueue(app)
             _state.value = _state.value.copy(
                 message = when {
+                    result == null -> "Saved on this phone. It will reach the brain when there is signal."
                     result.refused > 0 -> null
                     result.sent > 0 -> "Saved to the brain."
                     else -> "Saved on this phone. It will reach the brain when there is signal."
                 },
-                error = if (result.refused > 0) "The brain refused that note." else null,
+                error = if (result != null && result.refused > 0) {
+                    "The brain refused that note."
+                } else {
+                    null
+                },
             )
         }
-        return true
     }
 
     // --- Review (§3.4) ---------------------------------------------------------------------
