@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
@@ -93,6 +94,7 @@ fun NotesScreen(
     onOpenInbox: () -> Unit,
     onOpenReview: () -> Unit,
     onOpenKnown: () -> Unit,
+    onOpenSearch: () -> Unit,
     onWrite: () -> Unit,
     onDismissCommand: (PendingCommand) -> Unit,
     onOpenSettings: () -> Unit,
@@ -124,6 +126,9 @@ fun NotesScreen(
                         Icon(Icons.Filled.CheckCircle, contentDescription = "Review")
                     }
                     // What the brain believes, and where to take something back (§3.4).
+                    IconButton(onClick = onOpenSearch) {
+                        Icon(Icons.Filled.Search, contentDescription = "Search")
+                    }
                     IconButton(onClick = onOpenKnown) {
                         Icon(Icons.Filled.Info, contentDescription = "What I know")
                     }

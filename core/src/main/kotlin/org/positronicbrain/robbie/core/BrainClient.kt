@@ -252,6 +252,24 @@ class BrainClient(
         Beliefs.serializer(),
     )
 
+    /** Search the spaces this phone can see (§12.1). Online only: there is no local index. */
+    suspend fun search(query: String, spaceIds: List<String>, limit: Int = 20): SearchResponse {
+        val payload = json.encodeToString(
+            SearchBody.serializer(),
+            SearchBody(query = query, spaceIds = spaceIds, limit = limit.coerceIn(1, 100)),
+        )
+        return decode(
+            send { h ->
+                Request.Builder()
+                    .url(url("v1", "search"))
+                    .headers(h)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+            },
+            SearchResponse.serializer(),
+        )
+    }
+
     /**
      * Drain a batch of queued commands (spec §17.2, §17.3).
      *

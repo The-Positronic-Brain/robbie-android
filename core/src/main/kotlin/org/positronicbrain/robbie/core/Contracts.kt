@@ -484,3 +484,59 @@ data class DeviceSummary(
 
 @Serializable
 data class DeviceListResponse(val items: List<DeviceSummary> = emptyList())
+
+/**
+ * A search (§12.1). The scope is explicit: the server has no "search everything", so the phone
+ * names the spaces it can see. Hybrid by default; the server degrades to lexical, and says so
+ * in [SearchResponse.degraded], when its semantic index cannot answer.
+ */
+@Serializable
+data class SearchBody(
+    val query: String,
+    @SerialName("space_ids") val spaceIds: List<String>,
+    val limit: Int = 20,
+)
+
+/** The passage that matched, quoted from the note: a result says where it came from. */
+@Serializable
+data class SearchCitation(
+    @SerialName("segment_id") val segmentId: String,
+    @SerialName("evidence_id") val evidenceId: String,
+    val snippet: String,
+)
+
+@Serializable
+data class SearchHit(
+    @SerialName("evidence_id") val evidenceId: String,
+    @SerialName("space_id") val spaceId: String,
+    val title: String? = null,
+    val score: Double = 0.0,
+    val citations: List<SearchCitation> = emptyList(),
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("source_type") val sourceType: String? = null,
+)
+
+@Serializable
+data class SearchResponse(
+    val hits: List<SearchHit> = emptyList(),
+    /** Why the search was less than asked for (no semantic index, say). Empty when it was not. */
+    val degraded: List<String> = emptyList(),
+)
+
+/** The server's limit on a text note (`text` in a capture command). */
+const val MAX_NOTE_CHARS = 1_000_000
+
+/**
+ * What another app shared, as a note to edit before saving.
+ *
+ * A shared link usually arrives as "Page title\nhttps://…" in the text with nothing in the
+ * subject, so the subject is used as the title only when there is one, and the text is kept
+ * whole: deciding what to cut is the person's job, in the editor, not this function's.
+ * Null when nothing usable was shared.
+ */
+fun sharedDraft(subject: String?, text: String?): Pair<String, String>? {
+    val body = text?.trim().orEmpty()
+    if (body.isEmpty()) return null
+    val title = subject?.trim()?.split(Regex("\\s+"))?.joinToString(" ").orEmpty()
+    return title.take(200) to body
+}

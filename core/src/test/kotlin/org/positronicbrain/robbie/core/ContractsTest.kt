@@ -227,6 +227,29 @@ class ContractsTest {
     fun `an uncut list misses nothing, whatever the server says about order`() {
         assertTrue(json.decodeFromString(Beliefs.serializer(), """{"items":[]}""").missesOnlyOlder)
     }
+
+    @Test
+    fun `a search response decodes with its quoted passages`() {
+        val body = """
+            {"hits":[{"evidence_id":"e1","space_id":"s1","title":"Standup","score":0.8,
+              "matched_by":["lexical"],"citations":[{"segment_id":"g1","evidence_id":"e1",
+              "start_offset":0,"end_offset":5,"snippet":"ship the release"}],
+              "created_at":"2026-12-17T10:00:00Z","source_type":"device"}],
+             "searched_space_ids":["s1"],"total_candidates":1,"took_ms":3,
+             "degraded":["no semantic index"]}
+        """.trimIndent()
+        val response = json.decodeFromString(SearchResponse.serializer(), body)
+        assertEquals("ship the release", response.hits.single().citations.single().snippet)
+        assertEquals(listOf("no semantic index"), response.degraded)
+    }
+
+    @Test
+    fun `shared text becomes a draft, with the subject as title only when there is one`() {
+        assertEquals("" to "Page\nhttps://example.org", sharedDraft(null, "  Page\nhttps://example.org "))
+        assertEquals("A long title" to "body", sharedDraft("  A  long\ttitle ", "body"))
+        assertNull(sharedDraft("subject only", "   "))
+        assertNull(sharedDraft(null, null))
+    }
 }
 
 /**

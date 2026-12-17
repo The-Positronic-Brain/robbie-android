@@ -3,6 +3,7 @@ package org.positronicbrain.robbie.phone.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.collectAsState
 import androidx.navigation.NavHostController
 import androidx.navigation.NavType
@@ -21,7 +22,7 @@ import org.positronicbrain.robbie.phone.audio.NotePlayer
  * everywhere: from a note to the list, from the inbox to the list, and from the list out of the
  * app, which is the only place leaving is the right answer.
  *
- * Seven routes and no more. Every one of them is somewhere a person goes on purpose; a phone
+ * Eight routes and no more. Every one of them is somewhere a person goes on purpose; a phone
  * with a drawer full of screens is a phone whose front page failed.
  */
 object Routes {
@@ -32,6 +33,7 @@ object Routes {
     const val REVIEW = "review"
     const val WRITE = "write"
     const val KNOWN = "known"
+    const val SEARCH = "search"
 
     fun note(evidenceId: String) = "note/$evidenceId"
 }
@@ -67,6 +69,7 @@ fun RobbieNavHost(
                 onOpenInbox = { navController.navigate(Routes.INBOX) },
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onOpenKnown = { navController.navigate(Routes.KNOWN) },
+                onOpenSearch = { navController.navigate(Routes.SEARCH) },
                 onWrite = { navController.navigate(Routes.WRITE) },
                 onDismissCommand = model::dismissCommand,
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
@@ -139,8 +142,12 @@ fun RobbieNavHost(
         }
 
         composable(Routes.WRITE) { entry ->
+            // Read once per visit to this editor; the editor keeps its own text after that.
+            val shared = remember(entry.id) { model.takeSharedDraft() }
             WriteScreen(
                 onBack = { navController.popBackStack() },
+                initialTitle = shared?.first.orEmpty(),
+                initialText = shared?.second.orEmpty(),
                 onSave = { title, text, done ->
                     model.writeNote(title, text) { error ->
                         done(error)
@@ -185,6 +192,21 @@ fun RobbieNavHost(
                 onRefresh = { model.loadKnown() },
                 onWithdraw = model::withdrawBelief,
                 onDismissMessage = model::dismissMessage,
+            )
+        }
+
+        composable(Routes.SEARCH) {
+            SearchScreen(
+                query = state.searchQuery,
+                hits = state.searchHits,
+                degraded = state.searchDegraded,
+                searching = state.searching,
+                searched = state.searched,
+                voiceNoteIds = state.notes.map { it.id }.toSet(),
+                error = state.error,
+                onBack = { navController.popBackStack() },
+                onSearch = model::search,
+                onOpenNote = { navController.navigate(Routes.note(it)) },
             )
         }
 

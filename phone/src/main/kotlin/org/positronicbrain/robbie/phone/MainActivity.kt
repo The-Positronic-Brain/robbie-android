@@ -25,6 +25,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import org.positronicbrain.robbie.core.sharedDraft
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 import org.positronicbrain.robbie.phone.audio.RecordingService
 import org.positronicbrain.robbie.phone.notify.Notifier
@@ -61,11 +62,27 @@ class MainActivity : ComponentActivity() {
      */
     private var pendingNotificationId by mutableStateOf<String?>(null)
 
+    /** Text another app shared ("Share → Robbie"), waiting to open in the editor. */
+    private var pendingShare by mutableStateOf<Pair<String, String>?>(null)
+
+    private fun readShare(intent: Intent?): Pair<String, String>? {
+        if (intent?.action != Intent.ACTION_SEND || intent.type?.startsWith("text/") != true) {
+            return null
+        }
+        return sharedDraft(
+            intent.getStringExtra(Intent.EXTRA_SUBJECT),
+            intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString(),
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         pendingNote = intent?.getStringExtra(Notifier.EXTRA_OPEN_NOTE)
         pendingNotificationId = intent?.getStringExtra(Notifier.EXTRA_NOTIFICATION_ID)
+        // Only on a fresh start: after a rotation the activity is recreated with the same
+        // intent, and the editor it opened already holds the text.
+        if (savedInstanceState == null) pendingShare = readShare(intent)
 
         setContent {
             RobbieTheme {
@@ -161,6 +178,16 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    // Shared text opens in the editor, to be read and saved by the person: a
+                    // share sheet is one tap from the wrong app, so nothing is saved unseen.
+                    LaunchedEffect(pendingShare) {
+                        pendingShare?.let {
+                            model.offerSharedDraft(it)
+                            navController.navigate(Routes.WRITE)
+                            pendingShare = null
+                        }
+                    }
+
                     RobbieNavHost(
                         navController = navController,
                         state = state,
@@ -203,6 +230,7 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         pendingNote = intent.getStringExtra(Notifier.EXTRA_OPEN_NOTE)
         pendingNotificationId = intent.getStringExtra(Notifier.EXTRA_NOTIFICATION_ID)
+        readShare(intent)?.let { pendingShare = it }
     }
 
     override fun onStart() {

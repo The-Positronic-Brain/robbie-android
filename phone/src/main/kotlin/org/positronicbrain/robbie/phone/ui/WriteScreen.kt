@@ -22,6 +22,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.positronicbrain.robbie.core.MAX_NOTE_CHARS
 
 /**
  * Writing a note (§11.2, §17.3) — for a meeting, a library, or anywhere speaking is not an
@@ -35,14 +36,20 @@ import androidx.compose.ui.unit.dp
 @Composable
 fun WriteScreen(
     onBack: () -> Unit,
+    /** Filled when another app shared something; the person edits it before saving. */
+    initialTitle: String = "",
+    initialText: String = "",
     /**
      * Called with a callback the caller runs exactly once: null when the note is stored on this
      * phone, or the reason it is not.
      */
     onSave: (title: String, text: String, done: (error: String?) -> Unit) -> Unit,
 ) {
-    var title by rememberSaveable { mutableStateOf("") }
-    var text by rememberSaveable { mutableStateOf("") }
+    var title by rememberSaveable { mutableStateOf(initialTitle) }
+    var text by rememberSaveable { mutableStateOf(initialText) }
+    // Checked here, before saving, so a long paste is refused with the text still on screen
+    // rather than accepted on the phone and refused by the server later.
+    val tooLong = text.length > MAX_NOTE_CHARS
     // While the write is in flight: Save cannot be pressed twice, and the text stays on screen.
     // Not saveable: after a restart there is no write in flight to wait for.
     var saving by remember { mutableStateOf(false) }
@@ -63,7 +70,7 @@ fun WriteScreen(
                                 error = failure
                             }
                         },
-                        enabled = text.isNotBlank() && !saving,
+                        enabled = text.isNotBlank() && !saving && !tooLong,
                     ) {
                         Text(if (saving) "Saving…" else "Save")
                     }
@@ -92,6 +99,14 @@ fun WriteScreen(
                 label = { Text("What do you want to remember?") },
                 modifier = Modifier.fillMaxWidth().weight(1f),
             )
+            if (tooLong) {
+                Text(
+                    "Too long for one note: ${text.length} characters, the limit is " +
+                        "$MAX_NOTE_CHARS. Split it, or import it as a file from a computer.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             error?.let {
                 Text(
                     it,

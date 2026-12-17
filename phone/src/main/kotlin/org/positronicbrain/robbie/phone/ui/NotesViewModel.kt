@@ -12,6 +12,7 @@ import org.positronicbrain.robbie.core.AttentionPreferences
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.AudioEvidenceDetail
 import org.positronicbrain.robbie.core.Belief
+import org.positronicbrain.robbie.core.SearchHit
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
 import org.positronicbrain.robbie.core.MissionListItem
@@ -63,6 +64,13 @@ data class NotesState(
      * older than that parameter). The screen must not call this page "the most recent".
      */
     val knownMissesRecent: Boolean = false,
+    /** The last search, kept so going back to the results does not search again. */
+    val searchQuery: String = "",
+    val searchHits: List<SearchHit> = emptyList(),
+    val searchDegraded: List<String> = emptyList(),
+    val searching: Boolean = false,
+    /** True once a search has answered, so "nothing found" is not shown before anything was asked. */
+    val searched: Boolean = false,
     val loadingKnown: Boolean = false,
     val error: String? = null,
     val loading: Boolean = false,
@@ -677,6 +685,53 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * Not cached, for the same reason as the review queue: a list remembered from yesterday
      * would offer to withdraw what was already withdrawn on another device.
      */
+    // --- Search (§12.1) ----------------------------------------------------------------------
+
+    /**
+     * Search what this person has captured. Online only: the phone keeps no index, and a
+     * search that quietly answered from a partial local copy would read as "not in my notes".
+     */
+    fun search(query: String) {
+        val client = app.client() ?: return
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(searchQuery = trimmed, searching = true, error = null)
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val response = if (spaces.isEmpty()) null else client.search(trimmed, spaces)
+                // A slow answer to an older query must not replace the newer one's.
+                if (_state.value.searchQuery != trimmed) return@launch
+                _state.value = _state.value.copy(
+                    searchHits = response?.hits ?: emptyList(),
+                    searchDegraded = response?.degraded ?: emptyList(),
+                    searching = false,
+                    searched = true,
+                )
+            } catch (error: Exception) {
+                if (_state.value.searchQuery != trimmed) return@launch
+                _state.value = _state.value.copy(
+                    searching = false,
+                    error = error.message ?: "Could not reach the Brain Server.",
+                )
+            }
+        }
+    }
+
+    // --- Shared from another app -------------------------------------------------------------
+
+    /**
+     * Text another app shared, waiting for the editor to open. Taken once, so a rotation does
+     * not refill an editor the person has already changed (the editor keeps its own text).
+     */
+    private var sharedDraft: Pair<String, String>? = null
+
+    fun offerSharedDraft(draft: Pair<String, String>) {
+        sharedDraft = draft
+    }
+
+    fun takeSharedDraft(): Pair<String, String>? = sharedDraft.also { sharedDraft = null }
+
     fun loadKnown() = loadKnown(keepError = false)
 
     private fun loadKnown(keepError: Boolean) {
