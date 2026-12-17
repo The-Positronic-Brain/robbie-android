@@ -218,7 +218,8 @@ first, with a filter that ignores case and accents. Each one can be withdrawn wi
 was wrong, it no longer holds, it is a duplicate, or your own). Withdrawing keeps the claim and
 marks it, and flags what rested on it for re-reading (core ADR 0012). It goes through the same
 command queue, so it waits for signal like any other decision. The list is read live from the
-server and not cached; past 500 claims it says that more exist.
+server and not cached; past 500 claims it shows the most recent 500 and says that older ones
+exist.
 
 ## Recording
 

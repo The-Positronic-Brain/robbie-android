@@ -171,7 +171,7 @@ fun KnownScreen(
                 if (truncated) {
                     item {
                         Text(
-                            "Showing the first 500. The brain holds more than this list.",
+                            "Showing the 500 most recent. Older accepted claims are not listed here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 8.dp),

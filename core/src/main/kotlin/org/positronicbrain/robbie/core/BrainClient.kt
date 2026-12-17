@@ -229,7 +229,8 @@ class BrainClient(
     /**
      * What the brain believes now (§3.4): accepted claims that have not been withdrawn or
      * replaced. Read-only, like the review queue; withdrawing one goes through the command
-     * queue. Oldest first, as the server orders them; the screen decides its own order.
+     * queue. Newest first, so that past [limit] it is the oldest claims that are left out and
+     * not the ones just accepted.
      */
     suspend fun beliefs(spaceIds: List<String>, limit: Int = 500): Beliefs = decode(
         send { h ->
@@ -240,6 +241,7 @@ class BrainClient(
                         query = mapOf(
                             "space_ids" to spaceIds.joinToString(","),
                             "limit" to limit.coerceIn(1, 500).toString(),
+                            "order" to "newest",
                         ),
                     ),
                 )
