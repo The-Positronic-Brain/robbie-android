@@ -211,6 +211,15 @@ phone reconnects. The list itself is not cached: a list remembered from yesterda
 claims someone has since withdrawn elsewhere. When the server refuses a decision, its reason is
 shown on the screen.
 
+## What the brain believes
+
+The (i) icon opens **What I know**: every claim you accepted and have not taken back, newest
+first, with a filter that ignores case and accents. Each one can be withdrawn with a reason (it
+was wrong, it no longer holds, it is a duplicate, or your own). Withdrawing keeps the claim and
+marks it, and flags what rested on it for re-reading (core ADR 0012). It goes through the same
+command queue, so it waits for signal like any other decision. The list is read live from the
+server and not cached; past 500 claims it says that more exist.
+
 ## Recording
 
 A foreground service with `foregroundServiceType="microphone"`. A voice note outlives the
