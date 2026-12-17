@@ -257,24 +257,20 @@ data class Belief(
 data class Beliefs(
     val items: List<Belief> = emptyList(),
     val truncated: Boolean = false,
+    /** The order the server applied, as it says. Absent from servers older than `order`. */
+    val order: String? = null,
 ) {
     /**
      * Whether a cut list left out old claims rather than recent ones.
      *
-     * Read from the items, not assumed from the request: a server from before `order=newest`
-     * ignores the parameter and returns the oldest page, and a screen that trusted the request
-     * would call that page "the most recent". An uncut list misses nothing, whatever its order.
+     * Only the server's own word counts. Assuming the request was honoured fails on a server
+     * from before `order=newest`, which ignores it and returns the oldest page; inferring it
+     * from the timestamps fails when claims share one, because the tie is broken by id. An
+     * uncut list misses nothing, whatever its order.
      */
     val missesOnlyOlder: Boolean
-        get() = !truncated || items.zipWithNext().all { (a, b) ->
-            val newer = a.acceptedAt?.let(::instantOrNull)
-            val older = b.acceptedAt?.let(::instantOrNull)
-            newer != null && older != null && !newer.isBefore(older)
-        }
+        get() = !truncated || order == "newest"
 }
-
-private fun instantOrNull(iso: String): java.time.Instant? =
-    runCatching { java.time.Instant.parse(iso) }.getOrNull()
 
 /**
  * Proposing a claim from something that was said (§3.4, §11.3).
