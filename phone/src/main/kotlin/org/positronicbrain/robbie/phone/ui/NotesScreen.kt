@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
@@ -90,6 +91,8 @@ fun NotesScreen(
     onDiscard: (OutboxNote) -> Unit,
     onOpenInbox: () -> Unit,
     onOpenReview: () -> Unit,
+    onWrite: () -> Unit,
+    onDismissCommand: (PendingCommand) -> Unit,
     onOpenSettings: () -> Unit,
     onDismissMessage: () -> Unit,
 ) {
@@ -110,6 +113,10 @@ fun NotesScreen(
             TopAppBar(
                 title = { Text("Voice notes") },
                 actions = {
+                    // A written note, for when speaking is not an option (§17.3).
+                    IconButton(onClick = onWrite) {
+                        Icon(Icons.Filled.Edit, contentDescription = "Write a note")
+                    }
                     // The review queue: claims waiting on this person (§3.4).
                     IconButton(onClick = onOpenReview) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = "Review")
@@ -217,9 +224,21 @@ fun NotesScreen(
                         it.state != PendingCommand.STATE_SENT
                     }
                     if (waitingCommands.isNotEmpty()) {
-                        item { SectionLabel("Decisions waiting to send — ${waitingCommands.size}") }
+                        val refused = waitingCommands.count {
+                            it.state == PendingCommand.STATE_REFUSED
+                        }
+                        val pendingCount = waitingCommands.size - refused
+                        item {
+                            SectionLabel(
+                                when {
+                                    refused == 0 -> "Decisions waiting to send — $pendingCount"
+                                    pendingCount == 0 -> "Refused by the brain — $refused"
+                                    else -> "Decisions — $pendingCount waiting, $refused refused"
+                                },
+                            )
+                        }
                         items(waitingCommands, key = { it.clientCommandId }) { pending ->
-                            PendingCommandRow(pending)
+                            PendingCommandRow(pending, onDismiss = { onDismissCommand(pending) })
                         }
                     }
 
@@ -425,7 +444,7 @@ private fun describe(note: OutboxNote): String = when {
 }
 
 @Composable
-private fun PendingCommandRow(command: PendingCommand) {
+private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit) {
     Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
@@ -453,6 +472,13 @@ private fun PendingCommandRow(command: PendingCommand) {
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            // Read, then let go. A refusal used to stay on this screen for good, under a heading
+            // that still called it "waiting", with no way to acknowledge it.
+            if (command.state == PendingCommand.STATE_REFUSED) {
+                TextButton(onClick = onDismiss, contentPadding = PaddingValues(0.dp)) {
+                    Text("Dismiss")
+                }
+            }
         }
     }
 }
@@ -461,6 +487,9 @@ private fun PendingCommandRow(command: PendingCommand) {
 private fun describeCommand(commandType: String): String = when (commandType) {
     "transcript.correct" -> "A transcript you corrected"
     "claim.propose" -> "A line you cited"
+    "claim.accept" -> "A claim you accepted"
+    "claim.retract" -> "A claim you withdrew"
+    "capture.create" -> "A note you wrote"
     else -> commandType
 }
 

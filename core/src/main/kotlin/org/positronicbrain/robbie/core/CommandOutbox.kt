@@ -246,3 +246,21 @@ fun PendingCommand.decidedClaimId(): String? {
             ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
     }.getOrNull()
 }
+
+/**
+ * `capture.create` (§11.2, §17.3) — a note typed on the phone.
+ *
+ * Declared as Markdown (core issue #2): a typed note may use it, and plain prose segments the
+ * same either way. Queued like every other write, so a note written underground is kept.
+ */
+fun textCaptureCommand(spaceId: String, text: String, title: String?): PendingCommand =
+    PendingCommand.of(
+        spaceId = spaceId,
+        commandType = "capture.create",
+        payload = buildJsonObject {
+            put("kind", "text")
+            put("text", text.trim())
+            put("media_type", "text/markdown")
+            title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+        },
+    )

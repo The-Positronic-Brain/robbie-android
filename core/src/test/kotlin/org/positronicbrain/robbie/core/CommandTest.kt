@@ -190,6 +190,21 @@ class CommandPayloadTest {
     }
 
     @Test
+    fun `a written note is a Markdown text capture, untitled when no title was given`() {
+        val command = textCaptureCommand("space-1", "  Call the clinic about **Monday**.  ", "  ")
+        val payload = payloadOf(command)
+        assertEquals("capture.create", command.commandType)
+        assertEquals("text", payload["kind"]!!.jsonPrimitive.content)
+        assertEquals("text/markdown", payload["media_type"]!!.jsonPrimitive.content)
+        assertEquals("Call the clinic about **Monday**.", payload["text"]!!.jsonPrimitive.content)
+        assertNull(payload["title"])
+        assertEquals(
+            "Monday",
+            payloadOf(textCaptureCommand("s", "x", " Monday "))["title"]!!.jsonPrimitive.content,
+        )
+    }
+
+    @Test
     fun `withdrawing carries a reason, trimmed`() {
         val command = claimRetractCommand("space-1", "claim-1", "  Reviewed and rejected  ")
         val payload = payloadOf(command)

@@ -183,6 +183,17 @@ when offline either: it is an edit of something the server already holds, and it
 current text to merge against. `POST /v1/client-commands/batch` (§17.2) is where that belongs
 when it exists.
 
+## Writing a note
+
+The pencil on the main screen opens a plain editor: a title, if you want one, and the text.
+It is saved through the same command queue as every other write, so a note typed with no signal
+is kept and sent in order. It is declared as Markdown, so headings and code blocks are understood
+by the brain, and prose reads the same either way. Written notes are searchable from every
+client; this screen lists voice notes only.
+
+A decision the brain refused stays on the main screen with the server's reason until you dismiss
+it, so a refusal is never silent and never permanent clutter.
+
 ## Reviewing claims
 
 The check-mark on the main screen opens the review queue: the claims waiting on you. It is the
@@ -251,7 +262,7 @@ Compile, then compare the `createSql` of each entity in `schemas/…/<version>.j
 DDL in the migration, ignoring whitespace. Revert both changes afterwards. Every migration in
 this file has been checked that way.
 
-`:core` is a library module with no UI, which is what makes its 71 tests runnable with no
+`:core` is a library module with no UI, which is what makes its 72 tests runnable with no
 device and no emulator. They cover where an interrupted upload resumes from, what happens to a
 queued decision when the server refuses one of a batch or answers for none of them, which lines
 a transcript correction actually sends, what a correction does to the cached copy, what appears
@@ -297,8 +308,6 @@ the host machine is `http://10.0.2.2:8080`.
 
 - **Missions and approvals** (§2.3). Claims can be proposed from a transcript and reviewed
   here; missions themselves are only chosen, not run, on the phone.
-- **Text capture** (§17.3). The batch endpoint accepts `capture.create`; this app has no screen
-  for typing a note, only for speaking one.
 - **Notifications** (§2.3) — needs a device-token table and an FCM sender on the server.
 - **Device registration** (§7.5). The app authenticates as the person, not as a device, so
   per-device revocation is not possible yet.

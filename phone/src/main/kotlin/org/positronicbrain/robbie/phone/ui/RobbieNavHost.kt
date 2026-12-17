@@ -21,7 +21,7 @@ import org.positronicbrain.robbie.phone.audio.NotePlayer
  * everywhere: from a note to the list, from the inbox to the list, and from the list out of the
  * app, which is the only place leaving is the right answer.
  *
- * Five routes and no more. Every one of them is somewhere a person goes on purpose; a phone
+ * Six routes and no more. Every one of them is somewhere a person goes on purpose; a phone
  * with a drawer full of screens is a phone whose front page failed.
  */
 object Routes {
@@ -30,6 +30,7 @@ object Routes {
     const val INBOX = "inbox"
     const val SETTINGS = "settings"
     const val REVIEW = "review"
+    const val WRITE = "write"
 
     fun note(evidenceId: String) = "note/$evidenceId"
 }
@@ -64,6 +65,8 @@ fun RobbieNavHost(
                 onDiscard = { note: OutboxNote -> model.discard(note) },
                 onOpenInbox = { navController.navigate(Routes.INBOX) },
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
+                onWrite = { navController.navigate(Routes.WRITE) },
+                onDismissCommand = model::dismissCommand,
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 onDismissMessage = model::dismissMessage,
             )
@@ -130,6 +133,15 @@ fun RobbieNavHost(
                 },
                 onMarkAllRead = { model.markRead(null) },
                 onRefresh = model::loadInbox,
+            )
+        }
+
+        composable(Routes.WRITE) {
+            WriteScreen(
+                onBack = { navController.popBackStack() },
+                onSave = { title, text ->
+                    if (model.writeNote(title, text)) navController.popBackStack()
+                },
             )
         }
 

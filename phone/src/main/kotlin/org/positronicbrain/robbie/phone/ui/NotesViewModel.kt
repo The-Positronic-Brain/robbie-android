@@ -25,6 +25,7 @@ import org.positronicbrain.robbie.core.claimAcceptCommand
 import org.positronicbrain.robbie.core.claimProposalCommand
 import org.positronicbrain.robbie.core.claimRetractCommand
 import org.positronicbrain.robbie.core.sha256Of
+import org.positronicbrain.robbie.core.textCaptureCommand
 import org.positronicbrain.robbie.core.transcriptCorrectionCommand
 import org.positronicbrain.robbie.core.transcriptPatches
 import org.positronicbrain.robbie.phone.RobbieApp
@@ -550,6 +551,35 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         }
     }
 
+    /**
+     * Save a typed note (§11.2, §17.3). Queued first, like a recording, so it is kept with no
+     * signal; returns false when there is nowhere to put it yet.
+     */
+    fun writeNote(title: String, text: String): Boolean {
+        val spaceId = _state.value.spaceId
+        if (spaceId == null) {
+            _state.value = _state.value.copy(
+                error = "No space to write into. Pair this phone with your Brain Server first.",
+            )
+            return false
+        }
+        if (text.isBlank()) return false
+        viewModelScope.launch {
+            commands.insert(textCaptureCommand(spaceId, text, title))
+            val result = app.commands.drain()
+            if (result.deferred > 0) UploadWorker.enqueue(app)
+            _state.value = _state.value.copy(
+                message = when {
+                    result.refused > 0 -> null
+                    result.sent > 0 -> "Saved to the brain."
+                    else -> "Saved on this phone. It will reach the brain when there is signal."
+                },
+                error = if (result.refused > 0) "The brain refused that note." else null,
+            )
+        }
+        return true
+    }
+
     // --- Review (§3.4) ---------------------------------------------------------------------
 
     /**
@@ -632,6 +662,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             )
             if (result.sent > 0 || result.refused > 0) loadReview(keepError = true)
         }
+    }
+
+    /** Forget a refused decision once the person has read why. Pending ones are not offered. */
+    fun dismissCommand(command: PendingCommand) {
+        if (command.state != PendingCommand.STATE_REFUSED) return
+        viewModelScope.launch { commands.delete(command.clientCommandId) }
     }
 
     fun dismissMessage() {
