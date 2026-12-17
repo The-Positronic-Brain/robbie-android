@@ -177,6 +177,35 @@ class ContractsTest {
         assertTrue(queue.items[1].inDoubt)
         assertNull(queue.items[1].missionId)
     }
+
+    @Test
+    fun `beliefs decode what the server sends, nulls and extra fields included`() {
+        // The shape of a real `GET /v1/claims/as-of` response, with the wording replaced.
+        val body = """
+            {"known_at":"2026-12-17 16:40:01.5-05","valid_at":"2026-12-17 16:40:01.5-05",
+             "truncated":true,
+             "items":[{"id":"c1","space_id":"s1","mission_id":null,
+                       "statement":"The delivery is in March","claim_type":"fact",
+                       "confidence":null,"sensitivity":"internal",
+                       "accepted_at":"2026-12-17T15:35:46.649Z","retracted_at":null,
+                       "superseded_at":null,"valid_from":"2026-12-17T15:35:46.649Z",
+                       "valid_to":null}]}
+        """.trimIndent()
+        val beliefs = json.decodeFromString(Beliefs.serializer(), body)
+        assertTrue(beliefs.truncated)
+        assertEquals("The delivery is in March", beliefs.items.single().statement)
+        assertEquals("2026-12-17T15:35:46.649Z", beliefs.items.single().acceptedAt)
+        assertNull(beliefs.items.single().confidence)
+    }
+
+    @Test
+    fun `withdrawing a belief sends the claim and a reason`() {
+        val command = claimRetractCommand("s1", "c1", "  It no longer holds  ")
+        assertEquals("claim.retract", command.commandType)
+        assertTrue(command.payload.contains("\"claim_id\":\"c1\""))
+        assertTrue(command.payload.contains("\"reason\":\"It no longer holds\""))
+        assertEquals("c1", command.decidedClaimId())
+    }
 }
 
 /**

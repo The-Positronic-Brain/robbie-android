@@ -21,7 +21,7 @@ import org.positronicbrain.robbie.phone.audio.NotePlayer
  * everywhere: from a note to the list, from the inbox to the list, and from the list out of the
  * app, which is the only place leaving is the right answer.
  *
- * Six routes and no more. Every one of them is somewhere a person goes on purpose; a phone
+ * Seven routes and no more. Every one of them is somewhere a person goes on purpose; a phone
  * with a drawer full of screens is a phone whose front page failed.
  */
 object Routes {
@@ -31,6 +31,7 @@ object Routes {
     const val SETTINGS = "settings"
     const val REVIEW = "review"
     const val WRITE = "write"
+    const val KNOWN = "known"
 
     fun note(evidenceId: String) = "note/$evidenceId"
 }
@@ -65,6 +66,7 @@ fun RobbieNavHost(
                 onDiscard = { note: OutboxNote -> model.discard(note) },
                 onOpenInbox = { navController.navigate(Routes.INBOX) },
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
+                onOpenKnown = { navController.navigate(Routes.KNOWN) },
                 onWrite = { navController.navigate(Routes.WRITE) },
                 onDismissCommand = model::dismissCommand,
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
@@ -166,6 +168,21 @@ fun RobbieNavHost(
                 onRefresh = { model.loadReview() },
                 onAccept = model::acceptClaim,
                 onWithdraw = model::withdrawClaim,
+                onDismissMessage = model::dismissMessage,
+            )
+        }
+
+        composable(Routes.KNOWN) {
+            KnownScreen(
+                beliefs = state.known,
+                truncated = state.knownTruncated,
+                loading = state.loadingKnown,
+                queuedCommands = state.queuedCommands,
+                error = state.error,
+                message = state.message,
+                onBack = { navController.popBackStack() },
+                onRefresh = { model.loadKnown() },
+                onWithdraw = model::withdrawBelief,
                 onDismissMessage = model::dismissMessage,
             )
         }

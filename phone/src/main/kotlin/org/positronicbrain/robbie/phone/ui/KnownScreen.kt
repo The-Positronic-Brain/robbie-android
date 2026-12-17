@@ -1,0 +1,306 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package org.positronicbrain.robbie.phone.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import org.positronicbrain.robbie.core.Belief
+import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.containsFolded
+import org.positronicbrain.robbie.core.decidedClaimId
+
+/**
+ * What the brain believes (§3.4) — and the one place on the phone to take something back.
+ *
+ * A claim leaves the review queue the moment it is accepted, so until this screen a phone could
+ * say yes and never no again: an accepted mistake, or a duplicate, stayed believed until someone
+ * opened the web app. Here every accepted claim is listed, newest first, with a filter, and each
+ * can be withdrawn with a reason. Withdrawing keeps the claim and marks it; what rested on it is
+ * flagged for re-reading, not withdrawn along with it (ADR 0012).
+ */
+@Composable
+fun KnownScreen(
+    beliefs: List<Belief>?,
+    truncated: Boolean,
+    loading: Boolean,
+    queuedCommands: List<PendingCommand>,
+    error: String?,
+    message: String?,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onWithdraw: (Belief, String) -> Unit,
+    onDismissMessage: () -> Unit,
+) {
+    LaunchedEffect(Unit) { onRefresh() }
+
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(message) {
+        message?.let {
+            snackbar.showSnackbar(it)
+            onDismissMessage()
+        }
+    }
+
+    var filter by remember { mutableStateOf("") }
+    var withdrawing by remember { mutableStateOf<Belief?>(null) }
+    val waiting = queuedWithdrawals(queuedCommands)
+    val shown = beliefs.orEmpty().filter { containsFolded(it.statement, filter) }
+
+    Scaffold(
+        snackbarHost = { SnackbarHost(snackbar) },
+        topBar = {
+            TopAppBar(title = { Text("What I know") }, navigationIcon = { BackButton(onBack) })
+        },
+    ) { padding ->
+        PullToRefreshBox(
+            isRefreshing = loading,
+            onRefresh = onRefresh,
+            modifier = Modifier.padding(padding).fillMaxSize(),
+        ) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 32.dp),
+            ) {
+                item {
+                    Text(
+                        "Everything you have accepted and not taken back. Withdraw what is " +
+                            "wrong, outdated or repeated; it is kept and marked, not erased.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp),
+                    )
+                }
+
+                if (!beliefs.isNullOrEmpty()) {
+                    item {
+                        OutlinedTextField(
+                            value = filter,
+                            onValueChange = { filter = it },
+                            label = { Text("Filter") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth(),
+                        )
+                    }
+                }
+
+                error?.let {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text(
+                                it,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.padding(12.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (beliefs != null && beliefs.isEmpty()) {
+                    item {
+                        EmptyState(
+                            title = "Nothing accepted yet",
+                            detail = "Claims you accept in Review appear here, and stay until " +
+                                "you withdraw them.",
+                        )
+                    }
+                } else if (beliefs != null && shown.isEmpty()) {
+                    item {
+                        EmptyState(
+                            title = "Nothing matches",
+                            detail = "No accepted claim contains \"${filter.trim()}\".",
+                        )
+                    }
+                }
+
+                if (shown.isNotEmpty()) {
+                    item {
+                        SectionLabel(
+                            if (filter.isBlank()) "Believed — ${shown.size}"
+                            else "Matching — ${shown.size} of ${beliefs.orEmpty().size}",
+                        )
+                    }
+                    items(shown, key = { it.id }) { belief ->
+                        BeliefCard(
+                            belief = belief,
+                            queued = belief.id in waiting,
+                            onWithdraw = { withdrawing = belief },
+                        )
+                    }
+                }
+
+                if (truncated) {
+                    item {
+                        Text(
+                            "Showing the first 500. The brain holds more than this list.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 8.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    withdrawing?.let { belief ->
+        WithdrawDialog(
+            belief = belief,
+            onCancel = { withdrawing = null },
+            onConfirm = { reason ->
+                withdrawing = null
+                onWithdraw(belief, reason)
+            },
+        )
+    }
+}
+
+@Composable
+private fun BeliefCard(belief: Belief, queued: Boolean, onWithdraw: () -> Unit) {
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+        ),
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Text(belief.statement, style = MaterialTheme.typography.bodyLarge)
+            Text(
+                describe(belief),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (queued) {
+                Text(
+                    "Withdrawn — on this phone, waiting to send",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            } else {
+                OutlinedButton(onClick = onWithdraw) { Text("Withdraw") }
+            }
+        }
+    }
+}
+
+/**
+ * The server requires a reason, and it is what a later reader sees next to the withdrawn claim,
+ * so it is asked for here rather than filled in. The common ones are one tap away.
+ */
+@Composable
+private fun WithdrawDialog(
+    belief: Belief,
+    onCancel: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    val reasons = listOf("It was wrong", "It no longer holds", "It is a duplicate")
+    var chosen by remember { mutableStateOf(reasons.first()) }
+    var other by remember { mutableStateOf("") }
+    val otherChosen = chosen == OTHER
+    val reason = if (otherChosen) other.trim() else chosen
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Withdraw this claim?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text("“${belief.statement}”", style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "It is kept and marked withdrawn. Claims that rested on it are flagged for " +
+                        "you to re-read, not withdrawn with it.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                (reasons + OTHER).forEach { option ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .selectable(
+                                selected = chosen == option,
+                                onClick = { chosen = option },
+                                role = Role.RadioButton,
+                            ),
+                    ) {
+                        RadioButton(selected = chosen == option, onClick = null)
+                        Text(option, modifier = Modifier.padding(start = 8.dp))
+                    }
+                }
+                if (otherChosen) {
+                    OutlinedTextField(
+                        value = other,
+                        onValueChange = { other = it },
+                        label = { Text("Reason") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(reason) }, enabled = reason.isNotEmpty()) {
+                Text("Withdraw")
+            }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
+}
+
+private const val OTHER = "Another reason"
+
+private fun describe(belief: Belief): String = buildList {
+    belief.claimType?.let { add(it) }
+    belief.sensitivity?.takeIf { it != "internal" }?.let { add(it) }
+    belief.acceptedAt?.let { relativeLabel(it).takeIf(String::isNotEmpty) }?.let {
+        add("accepted $it")
+    }
+}.joinToString(" · ")
+
+/** Claim ids with a withdrawal still on this phone, so it is not offered twice. */
+private fun queuedWithdrawals(commands: List<PendingCommand>): Set<String> =
+    commands
+        .filter { it.state == PendingCommand.STATE_PENDING && it.commandType == "claim.retract" }
+        .mapNotNull { it.decidedClaimId() }
+        .toSet()

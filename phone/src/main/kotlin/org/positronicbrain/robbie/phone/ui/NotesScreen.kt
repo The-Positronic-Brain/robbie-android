@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
@@ -91,6 +92,7 @@ fun NotesScreen(
     onDiscard: (OutboxNote) -> Unit,
     onOpenInbox: () -> Unit,
     onOpenReview: () -> Unit,
+    onOpenKnown: () -> Unit,
     onWrite: () -> Unit,
     onDismissCommand: (PendingCommand) -> Unit,
     onOpenSettings: () -> Unit,
@@ -120,6 +122,10 @@ fun NotesScreen(
                     // The review queue: claims waiting on this person (§3.4).
                     IconButton(onClick = onOpenReview) {
                         Icon(Icons.Filled.CheckCircle, contentDescription = "Review")
+                    }
+                    // What the brain believes, and where to take something back (§3.4).
+                    IconButton(onClick = onOpenKnown) {
+                        Icon(Icons.Filled.Info, contentDescription = "What I know")
                     }
                     IconButton(onClick = onOpenInbox) {
                         BadgedBox(

@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import org.positronicbrain.robbie.core.AttentionPreferences
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.AudioEvidenceDetail
+import org.positronicbrain.robbie.core.Belief
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
 import org.positronicbrain.robbie.core.MissionListItem
@@ -53,6 +54,11 @@ data class NotesState(
     /** Claims waiting on this person (§3.4). Null until first loaded. */
     val review: List<ReviewClaim>? = null,
     val loadingReview: Boolean = false,
+    /** What the brain believes now (§3.4). Null until first loaded; not cached, like [review]. */
+    val known: List<Belief>? = null,
+    /** More were believed than one page holds; the list says so rather than looking complete. */
+    val knownTruncated: Boolean = false,
+    val loadingKnown: Boolean = false,
     val error: String? = null,
     val loading: Boolean = false,
     /**
@@ -660,8 +666,59 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         )
     }
 
+    /**
+     * What the brain believes now: the claims this person accepted and has not taken back.
+     *
+     * Not cached, for the same reason as the review queue: a list remembered from yesterday
+     * would offer to withdraw what was already withdrawn on another device.
+     */
+    fun loadKnown() = loadKnown(keepError = false)
+
+    private fun loadKnown(keepError: Boolean) {
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loadingKnown = true)
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val beliefs = if (spaces.isEmpty()) null else client.beliefs(spaces)
+                _state.value = _state.value.copy(
+                    // Newest first: what someone just accepted is what they are most likely
+                    // to want to look at, or take back.
+                    known = beliefs?.items?.sortedByDescending { it.acceptedAt.orEmpty() }
+                        ?: emptyList(),
+                    knownTruncated = beliefs?.truncated ?: false,
+                    loadingKnown = false,
+                    error = if (keepError) _state.value.error else null,
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingKnown = false,
+                    error = error.message ?: "Could not reach the Brain Server.",
+                )
+            }
+        }
+    }
+
+    /**
+     * Take back something the brain believes (§19.5, ADR 0012).
+     *
+     * The claim is kept and marked withdrawn, with the person's reason, and what rested on it is
+     * flagged for re-reading. Queued like every other decision, so it survives a tunnel.
+     */
+    fun withdrawBelief(belief: Belief, reason: String) {
+        decide(
+            claimRetractCommand(belief.spaceId, belief.id, reason),
+            sent = "Withdrawn. Anything that rested on it is marked for re-reading.",
+            reload = { keepError -> loadKnown(keepError) },
+        )
+    }
+
     /** Queue, send if there is signal, and reload the list from the server's answer. */
-    private fun decide(command: PendingCommand, sent: String) {
+    private fun decide(
+        command: PendingCommand,
+        sent: String,
+        reload: (keepError: Boolean) -> Unit = { keepError -> loadReview(keepError) },
+    ) {
         viewModelScope.launch {
             commands.insert(command)
             val result = app.commands.drain()
@@ -678,7 +735,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     null
                 },
             )
-            if (result.sent > 0 || result.refused > 0) loadReview(keepError = true)
+            if (result.sent > 0 || result.refused > 0) reload(true)
         }
     }
 

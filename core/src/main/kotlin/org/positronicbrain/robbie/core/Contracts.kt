@@ -229,6 +229,37 @@ data class ReviewClaim(
 data class ReviewQueue(val items: List<ReviewClaim> = emptyList())
 
 /**
+ * One claim the brain currently believes: `GET /v1/claims/as-of`, read at "now".
+ *
+ * Accepted, not retracted, not superseded, and inside its own validity window. This is what
+ * the person has said is true, which is why it is also where they take something back: a
+ * claim leaves the review queue once accepted, and without this list a phone had no way to
+ * withdraw it again.
+ */
+@Serializable
+data class Belief(
+    val id: String,
+    @SerialName("space_id") val spaceId: String,
+    @SerialName("mission_id") val missionId: String? = null,
+    val statement: String,
+    @SerialName("claim_type") val claimType: String? = null,
+    val confidence: Double? = null,
+    val sensitivity: String? = null,
+    @SerialName("accepted_at") val acceptedAt: String? = null,
+    @SerialName("valid_to") val validTo: String? = null,
+)
+
+/**
+ * [truncated] is the server saying "there were more than you asked for". A list that stops
+ * without saying so reads as everything the brain knows, and it is not.
+ */
+@Serializable
+data class Beliefs(
+    val items: List<Belief> = emptyList(),
+    val truncated: Boolean = false,
+)
+
+/**
  * Proposing a claim from something that was said (§3.4, §11.3).
  *
  * The route into a context pack. A recording is searchable on its own, but a compiled pack is

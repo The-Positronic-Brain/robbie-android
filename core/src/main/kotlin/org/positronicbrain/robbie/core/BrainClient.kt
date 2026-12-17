@@ -227,6 +227,30 @@ class BrainClient(
     )
 
     /**
+     * What the brain believes now (§3.4): accepted claims that have not been withdrawn or
+     * replaced. Read-only, like the review queue; withdrawing one goes through the command
+     * queue. Oldest first, as the server orders them; the screen decides its own order.
+     */
+    suspend fun beliefs(spaceIds: List<String>, limit: Int = 500): Beliefs = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "claims", "as-of",
+                        query = mapOf(
+                            "space_ids" to spaceIds.joinToString(","),
+                            "limit" to limit.coerceIn(1, 500).toString(),
+                        ),
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        Beliefs.serializer(),
+    )
+
+    /**
      * Drain a batch of queued commands (spec §17.2, §17.3).
      *
      * Ordered and not atomic: the server applies them in the order given and answers for each
