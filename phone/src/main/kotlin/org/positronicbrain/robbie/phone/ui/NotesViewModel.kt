@@ -199,7 +199,15 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * work is kept: it belongs to whoever pairs this phone to the same server next, and
      * discarding it here would delete something a person did.
      */
+    /**
+     * Bumped on every unpair. A read still in flight when the phone is unpaired would otherwise
+     * land after the reset and put the previous person's claims or graph back on screen (§19.5);
+     * each one notes the generation it started in and drops its answer if that has changed.
+     */
+    private var pairing = 0
+
     fun unpair() {
+        pairing++
         app.deviceAuth.unpair()
         InboxWorker.cancel(app)
         // Nothing of the previous person is left readable on this device (§19.5).
@@ -704,13 +712,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         val client = app.client() ?: return
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
+        val started = pairing
         viewModelScope.launch {
             _state.value = _state.value.copy(searchQuery = trimmed, searching = true, error = null)
             try {
                 val spaces = client.me().spaces.map { it.id }
                 val response = if (spaces.isEmpty()) null else client.search(trimmed, spaces)
                 // A slow answer to an older query must not replace the newer one's.
-                if (_state.value.searchQuery != trimmed) return@launch
+                if (started != pairing || _state.value.searchQuery != trimmed) return@launch
                 _state.value = _state.value.copy(
                     searchHits = response?.hits ?: emptyList(),
                     searchDegraded = response?.degraded ?: emptyList(),
@@ -718,7 +727,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     searched = true,
                 )
             } catch (error: Exception) {
-                if (_state.value.searchQuery != trimmed) return@launch
+                if (started != pairing || _state.value.searchQuery != trimmed) return@launch
                 _state.value = _state.value.copy(
                     searching = false,
                     error = error.message ?: "Could not reach the Brain Server.",
@@ -745,11 +754,13 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     private fun loadKnown(keepError: Boolean) {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
             _state.value = _state.value.copy(loadingKnown = true)
             try {
                 val spaces = client.me().spaces.map { it.id }
                 val beliefs = if (spaces.isEmpty()) null else client.beliefs(spaces)
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     // Newest first: what someone just accepted is what they are most likely
                     // to want to look at, or take back.
@@ -761,6 +772,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     error = if (keepError) _state.value.error else null,
                 )
             } catch (error: Exception) {
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     loadingKnown = false,
                     error = error.message ?: "Could not reach the Brain Server.",
@@ -775,6 +787,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun loadGraph() {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
             _state.value = _state.value.copy(loadingGraph = true)
             try {
@@ -783,6 +796,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 val layout = withContext(Dispatchers.Default) {
                     layoutGraph(graph.nodes, graph.edges, GRAPH_AREA, GRAPH_AREA)
                 }
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     graph = graph,
                     graphLayout = layout,
@@ -790,6 +804,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     error = null,
                 )
             } catch (error: Exception) {
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     loadingGraph = false,
                     error = error.message ?: "Could not reach the Brain Server.",
