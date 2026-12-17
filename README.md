@@ -222,6 +222,17 @@ server and not cached; past 500 claims it shows the most recent 500 and says tha
 exist. A server older than this app may ignore that order and send its oldest 500; the screen
 says so when the server does not confirm the order it applied.
 
+## How it connects
+
+**Connections**, at the top of What I know, draws the newest 200 accepted claims as a graph:
+the notes and files each one rests on, the missions they belong to, and what depends on or
+contradicts what. Evidence that counts against a claim is drawn in red. Pinch to zoom, drag to
+move, tap a point to read everything one line away as text — each of which can be tapped in
+turn, and a voice note from this phone opens from there. With nothing picked, the panel lists
+the most connected points, so the graph can be walked without hitting a dot. It is read live
+from the server (`GET /v1/graph`, core 0.1.2 or later) and laid out the same way as in the web
+app, so the same graph lands in the same place on every visit.
+
 ## Searching
 
 The magnifier opens a search over everything you captured, from any client: voice notes, typed

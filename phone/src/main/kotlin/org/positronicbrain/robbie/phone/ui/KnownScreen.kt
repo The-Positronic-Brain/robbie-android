@@ -64,6 +64,7 @@ fun KnownScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onWithdraw: (Belief, String) -> Unit,
+    onOpenGraph: () -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
@@ -84,7 +85,12 @@ fun KnownScreen(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(title = { Text("What I know") }, navigationIcon = { BackButton(onBack) })
+            TopAppBar(
+                title = { Text("What I know") },
+                navigationIcon = { BackButton(onBack) },
+                // How the claims hang together lives one step from the list of them.
+                actions = { TextButton(onClick = onOpenGraph) { Text("Connections") } },
+            )
         },
     ) { padding ->
         PullToRefreshBox(

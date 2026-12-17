@@ -7,11 +7,16 @@ import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.positronicbrain.robbie.core.AttentionPreferences
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.AudioEvidenceDetail
 import org.positronicbrain.robbie.core.Belief
+import org.positronicbrain.robbie.core.BeliefGraph
+import org.positronicbrain.robbie.core.GraphPoint
+import org.positronicbrain.robbie.core.layoutGraph
 import org.positronicbrain.robbie.core.SearchHit
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
@@ -72,6 +77,10 @@ data class NotesState(
     /** True once a search has answered, so "nothing found" is not shown before anything was asked. */
     val searched: Boolean = false,
     val loadingKnown: Boolean = false,
+    /** How what the brain believes hangs together, laid out once per load in a 1000×1000 area. */
+    val graph: BeliefGraph? = null,
+    val graphLayout: Map<String, GraphPoint> = emptyMap(),
+    val loadingGraph: Boolean = false,
     val error: String? = null,
     val loading: Boolean = false,
     /**
@@ -754,6 +763,35 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             } catch (error: Exception) {
                 _state.value = _state.value.copy(
                     loadingKnown = false,
+                    error = error.message ?: "Could not reach the Brain Server.",
+                )
+            }
+        }
+    }
+
+    /**
+     * Load the belief graph and lay it out away from the main thread: the layout is quadratic in
+     * points, and at a few hundred of them that is a visible stall on a phone.
+     */
+    fun loadGraph() {
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loadingGraph = true)
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val graph = if (spaces.isEmpty()) BeliefGraph() else client.beliefGraph(spaces)
+                val layout = withContext(Dispatchers.Default) {
+                    layoutGraph(graph.nodes, graph.edges, GRAPH_AREA, GRAPH_AREA)
+                }
+                _state.value = _state.value.copy(
+                    graph = graph,
+                    graphLayout = layout,
+                    loadingGraph = false,
+                    error = null,
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingGraph = false,
                     error = error.message ?: "Could not reach the Brain Server.",
                 )
             }

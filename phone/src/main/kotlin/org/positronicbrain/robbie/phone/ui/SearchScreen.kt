@@ -157,7 +157,8 @@ private fun HitCard(hit: SearchHit, opens: Boolean, onOpen: () -> Unit) {
     }
 }
 
-private fun sourceLabel(sourceType: String?): String = when (sourceType) {
+/** Where a piece of evidence came from, in words. Shared with the graph. */
+internal fun sourceLabel(sourceType: String?): String = when (sourceType) {
     "device" -> "from a device"
     "user" -> "written by you"
     "import" -> "imported"
