@@ -206,6 +206,37 @@ class ContractsTest {
         assertTrue(command.payload.contains("\"reason\":\"It no longer holds\""))
         assertEquals("c1", command.decidedClaimId())
     }
+
+    private fun belief(id: String, at: String?) =
+        Belief(id = id, spaceId = "s1", statement = id, acceptedAt = at)
+
+    @Test
+    fun `a cut list newest first misses only older claims`() {
+        val page = Beliefs(
+            items = listOf(belief("c", "2026-12-17T15:00:00Z"), belief("b", "2026-12-17T14:00:00Z")),
+            truncated = true,
+        )
+        assertTrue(page.missesOnlyOlder)
+    }
+
+    @Test
+    fun `a cut list from a server that ignored the order is not called the most recent`() {
+        // An older server returns the oldest page whatever was asked.
+        val page = Beliefs(
+            items = listOf(belief("a", "2026-12-17T13:00:00Z"), belief("b", "2026-12-17T14:00:00Z")),
+            truncated = true,
+        )
+        assertFalse(page.missesOnlyOlder)
+    }
+
+    @Test
+    fun `an uncut list misses nothing, and an unreadable date is not trusted`() {
+        assertTrue(Beliefs(items = listOf(belief("a", "x"), belief("b", null))).missesOnlyOlder)
+        assertFalse(
+            Beliefs(items = listOf(belief("a", "x"), belief("b", null)), truncated = true)
+                .missesOnlyOlder,
+        )
+    }
 }
 
 /**

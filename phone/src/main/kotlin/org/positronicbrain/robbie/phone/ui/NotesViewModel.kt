@@ -58,6 +58,11 @@ data class NotesState(
     val known: List<Belief>? = null,
     /** More were believed than one page holds; the list says so rather than looking complete. */
     val knownTruncated: Boolean = false,
+    /**
+     * The cut left out recent claims, not old ones: the server ignored `order=newest` (it is
+     * older than that parameter). The screen must not call this page "the most recent".
+     */
+    val knownMissesRecent: Boolean = false,
     val loadingKnown: Boolean = false,
     val error: String? = null,
     val loading: Boolean = false,
@@ -687,6 +692,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     known = beliefs?.items?.sortedByDescending { it.acceptedAt.orEmpty() }
                         ?: emptyList(),
                     knownTruncated = beliefs?.truncated ?: false,
+                    knownMissesRecent = beliefs?.missesOnlyOlder == false,
                     loadingKnown = false,
                     error = if (keepError) _state.value.error else null,
                 )

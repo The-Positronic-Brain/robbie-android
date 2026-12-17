@@ -176,6 +176,7 @@ fun RobbieNavHost(
             KnownScreen(
                 beliefs = state.known,
                 truncated = state.knownTruncated,
+                missesRecent = state.knownMissesRecent,
                 loading = state.loadingKnown,
                 queuedCommands = state.queuedCommands,
                 error = state.error,

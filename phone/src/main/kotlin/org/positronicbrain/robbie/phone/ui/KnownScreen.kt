@@ -56,6 +56,7 @@ import org.positronicbrain.robbie.core.decidedClaimId
 fun KnownScreen(
     beliefs: List<Belief>?,
     truncated: Boolean,
+    missesRecent: Boolean,
     loading: Boolean,
     queuedCommands: List<PendingCommand>,
     error: String?,
@@ -171,7 +172,15 @@ fun KnownScreen(
                 if (truncated) {
                     item {
                         Text(
-                            "Showing the 500 most recent. Older accepted claims are not listed here.",
+                            if (missesRecent) {
+                                // An older Brain Server ignores the order this app asks for.
+                                "Showing 500 of your accepted claims, but not the most recent: " +
+                                    "this Brain Server is older than this app. Update it to " +
+                                    "see the latest here."
+                            } else {
+                                "Showing the 500 most recent. Older accepted claims are not " +
+                                    "listed here."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(vertical = 8.dp),
