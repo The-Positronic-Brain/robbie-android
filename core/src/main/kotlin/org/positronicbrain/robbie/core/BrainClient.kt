@@ -205,6 +205,28 @@ class BrainClient(
     )
 
     /**
+     * Claims waiting on this person (§3.4).
+     *
+     * Read-only. Accepting or withdrawing one goes through the queue like every other decision
+     * this app makes, so a review done on a train is not lost to a tunnel.
+     */
+    suspend fun reviewQueue(spaceIds: List<String>): ReviewQueue = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "claims", "review-queue",
+                        query = mapOf("space_ids" to spaceIds.joinToString(",")),
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        ReviewQueue.serializer(),
+    )
+
+    /**
      * Drain a batch of queued commands (spec §17.2, §17.3).
      *
      * Ordered and not atomic: the server applies them in the order given and answers for each

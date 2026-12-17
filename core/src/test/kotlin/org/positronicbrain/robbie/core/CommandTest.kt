@@ -165,6 +165,41 @@ class CommandPayloadTest {
     }
 
     @Test
+    fun `accepting on evidence sends no assertion at all`() {
+        val payload = payloadOf(claimAcceptCommand("space-1", "claim-1", onMyWord = false))
+        assertEquals("claim-1", payload["claim_id"]!!.jsonPrimitive.content)
+        // Absent, not false: nothing that could be read as the person vouching for it.
+        assertNull(payload["user_assertion"])
+    }
+
+    @Test
+    fun `accepting on my word says so`() {
+        val command = claimAcceptCommand("space-1", "claim-1", onMyWord = true)
+        assertEquals("claim.accept", command.commandType)
+        assertEquals("true", payloadOf(command)["user_assertion"]!!.jsonPrimitive.content)
+    }
+
+    @Test
+    fun `a queued decision names its claim, other commands do not`() {
+        assertEquals("claim-1", claimAcceptCommand("s", "claim-1", false).decidedClaimId())
+        assertEquals("claim-2", claimRetractCommand("s", "claim-2", "no").decidedClaimId())
+        assertNull(
+            transcriptCorrectionCommand("s", "ev", listOf(TranscriptPatch(id = "x", content = "y")))
+                .decidedClaimId(),
+        )
+    }
+
+    @Test
+    fun `withdrawing carries a reason, trimmed`() {
+        val command = claimRetractCommand("space-1", "claim-1", "  Reviewed and rejected  ")
+        val payload = payloadOf(command)
+        assertEquals("claim.retract", command.commandType)
+        assertEquals("claim-1", payload["claim_id"]!!.jsonPrimitive.content)
+        assertEquals("Reviewed and rejected", payload["reason"]!!.jsonPrimitive.content)
+        assertEquals(command.payloadHash, hashPayload(Json.parseToJsonElement(command.payload)))
+    }
+
+    @Test
     fun `the stored digest matches the stored payload`() {
         val command = transcriptCorrectionCommand(
             spaceId = "space-1",
@@ -230,6 +265,9 @@ class CommandSenderTest {
         override suspend fun delete(id: String) {
             rows.removeAll { it.clientCommandId == id }
         }
+
+        override suspend fun refusedReason(id: String): String? =
+            rows.firstOrNull { it.clientCommandId == id }?.refusedReason
 
         fun row(id: String) = rows.first { it.clientCommandId == id }
 

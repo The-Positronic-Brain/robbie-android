@@ -183,6 +183,23 @@ when offline either: it is an edit of something the server already holds, and it
 current text to merge against. `POST /v1/client-commands/batch` (§17.2) is where that belongs
 when it exists.
 
+## Reviewing claims
+
+The check-mark on the main screen opens the review queue: the claims waiting on you. It is the
+phone's half of "models propose, a person accepts" — the server takes an acceptance only from a
+person (core ADR 0023), so without it a claim proposed on the phone waited for the web app.
+
+Two groups, the urgent one first. **Held, but in doubt** are claims already accepted whose
+premise was since corrected or withdrawn (core ADR 0012); "Still holds" clears the doubt.
+**Proposed** are suggestions nothing relies on yet. A claim with no evidence attached says
+"Accept on my word", because accepting it records your assertion rather than a source.
+
+Decisions go through the same command queue as corrections and citations, so a review done with
+no signal is kept, shown as "waiting to send" in place of the buttons, and sent in order when the
+phone reconnects. The list itself is not cached: a list remembered from yesterday would offer
+claims someone has since withdrawn elsewhere. When the server refuses a decision, its reason is
+shown on the screen.
+
 ## Recording
 
 A foreground service with `foregroundServiceType="microphone"`. A voice note outlives the
@@ -234,7 +251,7 @@ Compile, then compare the `createSql` of each entity in `schemas/…/<version>.j
 DDL in the migration, ignoring whitespace. Revert both changes afterwards. Every migration in
 this file has been checked that way.
 
-`:core` is a library module with no UI, which is what makes its 60 tests runnable with no
+`:core` is a library module with no UI, which is what makes its 71 tests runnable with no
 device and no emulator. They cover where an interrupted upload resumes from, what happens to a
 queued decision when the server refuses one of a batch or answers for none of them, which lines
 a transcript correction actually sends, what a correction does to the cached copy, what appears
@@ -278,8 +295,8 @@ the host machine is `http://10.0.2.2:8080`.
 
 ## Not built yet
 
-- **Missions, review and approvals** (§2.3). A claim can be proposed from a transcript; there
-  is no screen here to accept one. That is the next gap worth closing on this app.
+- **Missions and approvals** (§2.3). Claims can be proposed from a transcript and reviewed
+  here; missions themselves are only chosen, not run, on the phone.
 - **Text capture** (§17.3). The batch endpoint accepts `capture.create`; this app has no screen
   for typing a note, only for speaking one.
 - **Notifications** (§2.3) — needs a device-token table and an FCM sender on the server.

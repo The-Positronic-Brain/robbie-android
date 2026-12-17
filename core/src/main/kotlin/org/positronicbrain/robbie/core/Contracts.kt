@@ -3,6 +3,7 @@ package org.positronicbrain.robbie.core
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 
 /**
  * The wire shapes this app uses, mirroring `packages/contracts` (spec §20.3).
@@ -189,6 +190,43 @@ data class MissionListItem(
 
 @Serializable
 data class MissionList(val items: List<MissionListItem> = emptyList())
+
+/**
+ * One claim waiting on a person (§3.4, Epic K03): `GET /v1/claims/review-queue`.
+ *
+ * Two kinds arrive in one list and the screen separates them. A `proposed` claim is a
+ * suggestion nothing relies on yet. One with [needsReviewSince] set was already accepted, and a
+ * premise beneath it has since been corrected or retracted (ADR 0012): work may already rest on
+ * it, so it is the more urgent of the two.
+ *
+ * `support_count` is a Postgres `count(*)`, which the server's driver sends as a string. It is
+ * read as a primitive and converted here, so the number and the string both decode — a field
+ * typed `Int` would fail on the first real response while every hand-written fixture passed.
+ */
+@Serializable
+data class ReviewClaim(
+    val id: String,
+    @SerialName("space_id") val spaceId: String,
+    @SerialName("mission_id") val missionId: String? = null,
+    val statement: String,
+    @SerialName("claim_type") val claimType: String? = null,
+    @SerialName("review_state") val reviewState: String,
+    val confidence: Double? = null,
+    @SerialName("source_type") val sourceType: String? = null,
+    @SerialName("model_id") val modelId: String? = null,
+    @SerialName("needs_review_reason") val needsReviewReason: String? = null,
+    @SerialName("needs_review_since") val needsReviewSince: String? = null,
+    @SerialName("created_at") val createdAt: String,
+    @SerialName("support_count") private val supportCountRaw: JsonPrimitive? = null,
+) {
+    val supportCount: Int get() = supportCountRaw?.content?.toIntOrNull() ?: 0
+
+    /** Already believed, and in doubt because something it rests on moved. */
+    val inDoubt: Boolean get() = needsReviewSince != null
+}
+
+@Serializable
+data class ReviewQueue(val items: List<ReviewClaim> = emptyList())
 
 /**
  * Proposing a claim from something that was said (§3.4, §11.3).

@@ -152,6 +152,31 @@ class ContractsTest {
         assertTrue(payload, payload.contains("\"media_type\":\"audio/ogg\""))
         assertTrue(payload, payload.contains("\"byte_size\":4096"))
     }
+
+    @Test
+    fun `a review queue decodes the count the server actually sends`() {
+        // Postgres count(*) arrives as a string from node-postgres. Both forms must decode.
+        val body = """
+            {"items":[
+              {"id":"c1","space_id":"s1","mission_id":null,"statement":"Budget is 50k.",
+               "claim_type":"constraint","review_state":"proposed","confidence":0.8,
+               "source_type":"model","model_id":"qwen3","needs_review_reason":null,
+               "needs_review_since":null,"created_at":"2026-12-17T10:00:00Z",
+               "support_count":"2"},
+              {"id":"c2","space_id":"s1","statement":"Ship on Friday.",
+               "review_state":"accepted","needs_review_reason":"A premise was retracted",
+               "needs_review_since":"2026-12-17T11:00:00Z","created_at":"2026-12-16T09:00:00Z",
+               "support_count":0}
+            ],"next_cursor":null}
+        """.trimIndent()
+        val queue = json.decodeFromString(ReviewQueue.serializer(), body)
+        assertEquals(2, queue.items.size)
+        assertEquals(2, queue.items[0].supportCount)
+        assertFalse(queue.items[0].inDoubt)
+        assertEquals(0, queue.items[1].supportCount)
+        assertTrue(queue.items[1].inDoubt)
+        assertNull(queue.items[1].missionId)
+    }
 }
 
 /**
@@ -253,3 +278,4 @@ class TranscriptDiffTest {
         )
     }
 }
+

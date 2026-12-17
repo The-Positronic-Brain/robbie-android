@@ -116,6 +116,9 @@ interface CommandDao {
     )
     suspend fun markDeferred(id: String, error: String)
 
+    @Query("SELECT refusedReason FROM pending_commands WHERE clientCommandId = :id")
+    suspend fun refusedReason(id: String): String?
+
     @Query("DELETE FROM pending_commands WHERE clientCommandId = :id")
     suspend fun delete(id: String)
 }
@@ -190,3 +193,56 @@ fun claimProposalCommand(
         }
     },
 )
+
+/**
+ * `claim.accept` (§3.4, §11.3) — a person deciding that a claim holds.
+ *
+ * [onMyWord] is the explicit user assertion. The server accepts a claim only with supporting
+ * evidence or with one, so a claim with nothing attached needs it; the screen says which the
+ * person is doing rather than sending it silently. Accepting a claim that is in doubt is how a
+ * person says "I re-read it and it still holds" (ADR 0012), and is sent the same way.
+ *
+ * Queued like every other decision: a review done offline keeps its order and arrives intact.
+ */
+fun claimAcceptCommand(spaceId: String, claimId: String, onMyWord: Boolean): PendingCommand =
+    PendingCommand.of(
+        spaceId = spaceId,
+        commandType = "claim.accept",
+        payload = buildJsonObject {
+            put("claim_id", claimId)
+            // Only when true. Absent and false mean the same thing to the server, and sending
+            // nothing is the reading that cannot be mistaken for an assertion.
+            if (onMyWord) put("user_assertion", true)
+        },
+    )
+
+/**
+ * `claim.retract` (§19.5, ADR 0012) — withdrawing a claim.
+ *
+ * The row is kept and marked; claims that rested on it are flagged for review, never retracted
+ * along with it. The reason is required by the server and is what a later reader sees.
+ */
+fun claimRetractCommand(spaceId: String, claimId: String, reason: String): PendingCommand =
+    PendingCommand.of(
+        spaceId = spaceId,
+        commandType = "claim.retract",
+        payload = buildJsonObject {
+            put("claim_id", claimId)
+            put("reason", reason.trim())
+        },
+    )
+
+/**
+ * The claim a queued `claim.accept` or `claim.retract` decides, or null for any other command.
+ *
+ * Lets the review screen show "waiting to send" in place of the buttons, so a decision made
+ * offline cannot be made a second time, without `:phone` parsing a payload itself.
+ */
+fun PendingCommand.decidedClaimId(): String? {
+    if (commandType != "claim.accept" && commandType != "claim.retract") return null
+    return runCatching {
+        (Json.parseToJsonElement(payload) as? kotlinx.serialization.json.JsonObject)
+            ?.get("claim_id")
+            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+    }.getOrNull()
+}

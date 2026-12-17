@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Settings
@@ -88,6 +89,7 @@ fun NotesScreen(
     onOpen: (String) -> Unit,
     onDiscard: (OutboxNote) -> Unit,
     onOpenInbox: () -> Unit,
+    onOpenReview: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismissMessage: () -> Unit,
 ) {
@@ -108,6 +110,10 @@ fun NotesScreen(
             TopAppBar(
                 title = { Text("Voice notes") },
                 actions = {
+                    // The review queue: claims waiting on this person (§3.4).
+                    IconButton(onClick = onOpenReview) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = "Review")
+                    }
                     IconButton(onClick = onOpenInbox) {
                         BadgedBox(
                             badge = {

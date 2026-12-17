@@ -18,9 +18,12 @@ import org.positronicbrain.robbie.core.Notification
 import org.positronicbrain.robbie.core.OutboxDao
 import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.ReviewClaim
 import org.positronicbrain.robbie.core.TranscriptEdit
 import org.positronicbrain.robbie.core.TranscriptSegment
+import org.positronicbrain.robbie.core.claimAcceptCommand
 import org.positronicbrain.robbie.core.claimProposalCommand
+import org.positronicbrain.robbie.core.claimRetractCommand
 import org.positronicbrain.robbie.core.sha256Of
 import org.positronicbrain.robbie.core.transcriptCorrectionCommand
 import org.positronicbrain.robbie.core.transcriptPatches
@@ -46,6 +49,9 @@ data class NotesState(
     val unreadCount: Int = 0,
     val preferences: AttentionPreferences? = null,
     val devices: List<DeviceSummary> = emptyList(),
+    /** Claims waiting on this person (§3.4). Null until first loaded. */
+    val review: List<ReviewClaim>? = null,
+    val loadingReview: Boolean = false,
     val error: String? = null,
     val loading: Boolean = false,
     /**
@@ -506,8 +512,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * searchable and is never part of what an agent is told.
      *
      * Queued like a correction, and for the same reason — someone reviewing a recording on a
-     * train is exactly the person this is for. It lands as `proposed` whenever it arrives;
-     * nothing on this phone can accept a claim, and that is §3.4 rather than a missing screen.
+     * train is exactly the person this is for. It lands as `proposed` whenever it arrives, and
+     * waits in the review queue for this person to accept it (§3.4).
      */
     fun cite(line: TranscriptSegment, statement: String, missionId: String?, claimType: String) {
         val detail = _state.value.open ?: return
@@ -541,6 +547,90 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     null
                 },
             )
+        }
+    }
+
+    // --- Review (§3.4) ---------------------------------------------------------------------
+
+    /**
+     * Read the claims waiting on this person.
+     *
+     * Not cached. A review list remembered from yesterday would offer to accept claims that
+     * someone has since withdrawn on another device, and the decision would then be refused on
+     * arrival. Without signal the screen says so; decisions already queued stay visible.
+     */
+    fun loadReview() = loadReview(keepError = false)
+
+    /**
+     * [keepError] is for the reload that follows a decision. A refusal is the one message the
+     * person must see, and a reload that cleared it erased the server's answer before anyone
+     * could read it.
+     */
+    private fun loadReview(keepError: Boolean) {
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            _state.value = _state.value.copy(loadingReview = true)
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val queue = if (spaces.isEmpty()) emptyList() else client.reviewQueue(spaces).items
+                _state.value = _state.value.copy(
+                    review = queue,
+                    loadingReview = false,
+                    error = if (keepError) _state.value.error else null,
+                )
+            } catch (error: Exception) {
+                _state.value = _state.value.copy(
+                    loadingReview = false,
+                    error = error.message ?: "Could not reach the Brain Server.",
+                )
+            }
+        }
+    }
+
+    /**
+     * Accept a claim, or confirm that one in doubt still holds (§3.4, ADR 0012).
+     *
+     * A person's decision, which is the only kind the server takes (ADR 0023). With no evidence
+     * attached it goes as the person's own assertion, and the screen has already said so.
+     */
+    fun acceptClaim(claim: ReviewClaim) {
+        decide(
+            claimAcceptCommand(
+                spaceId = claim.spaceId,
+                claimId = claim.id,
+                onMyWord = claim.inDoubt || claim.supportCount == 0,
+            ),
+            sent = if (claim.inDoubt) "Marked as still holding." else "Accepted.",
+        )
+    }
+
+    /** Withdraw a claim. What rested on it is flagged for re-reading, never withdrawn with it. */
+    fun withdrawClaim(claim: ReviewClaim) {
+        decide(
+            claimRetractCommand(claim.spaceId, claim.id, "Reviewed and rejected"),
+            sent = "Withdrawn. Anything that rested on it is marked for re-reading.",
+        )
+    }
+
+    /** Queue, send if there is signal, and reload the list from the server's answer. */
+    private fun decide(command: PendingCommand, sent: String) {
+        viewModelScope.launch {
+            commands.insert(command)
+            val result = app.commands.drain()
+            if (result.deferred > 0) UploadWorker.enqueue(app)
+            _state.value = _state.value.copy(
+                message = when {
+                    result.refused > 0 -> null
+                    result.sent > 0 -> sent
+                    else -> "Saved on this phone. It will reach the brain when there is signal."
+                },
+                error = if (result.refused > 0) {
+                    commands.refusedReason(command.clientCommandId) ?: "The brain refused that."
+                } else {
+                    null
+                },
+            )
+            if (result.sent > 0 || result.refused > 0) loadReview(keepError = true)
         }
     }
 
