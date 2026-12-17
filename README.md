@@ -219,7 +219,22 @@ was wrong, it no longer holds, it is a duplicate, or your own). Withdrawing keep
 marks it, and flags what rested on it for re-reading (core ADR 0012). It goes through the same
 command queue, so it waits for signal like any other decision. The list is read live from the
 server and not cached; past 500 claims it shows the most recent 500 and says that older ones
-exist.
+exist. A server older than this app may ignore that order and send its oldest 500; the screen
+says so when the server does not confirm the order it applied.
+
+## Searching
+
+The magnifier opens a search over everything you captured, from any client: voice notes, typed
+notes, imported files. Each result quotes the passage that matched, so you see why it came up; a
+voice note from this phone opens on tap. Search needs the server (the phone keeps no index), and
+when the server can only match words, not meaning, the screen says so instead of letting a thin
+result read as "not in my notes".
+
+## Sharing into Robbie
+
+Robbie is in the system share sheet for text and links. Sharing opens the editor already filled
+in, and nothing is saved until you press Save: a share sheet is one tap from the wrong app. From
+there it is an ordinary written note, queued and sent like any other.
 
 ## Recording
 
