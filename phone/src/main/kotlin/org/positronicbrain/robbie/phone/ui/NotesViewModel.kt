@@ -553,9 +553,13 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     /**
      * Save a typed note (§11.2, §17.3). Queued first, like a recording, so it is kept with no
-     * signal; returns false when there is nowhere to put it yet.
+     * signal. Returns false, and stores nothing, when there is nowhere to put it yet.
+     *
+     * [onStored] runs only once the row is on disk. The editor waits for it before closing:
+     * closing first would discard the text on screen while the write was still in flight, and a
+     * process killed in that window would lose the note entirely.
      */
-    fun writeNote(title: String, text: String): Boolean {
+    fun writeNote(title: String, text: String, onStored: () -> Unit): Boolean {
         val spaceId = _state.value.spaceId
         if (spaceId == null) {
             _state.value = _state.value.copy(
@@ -566,6 +570,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         if (text.isBlank()) return false
         viewModelScope.launch {
             commands.insert(textCaptureCommand(spaceId, text, title))
+            onStored()
             val result = app.commands.drain()
             if (result.deferred > 0) UploadWorker.enqueue(app)
             _state.value = _state.value.copy(

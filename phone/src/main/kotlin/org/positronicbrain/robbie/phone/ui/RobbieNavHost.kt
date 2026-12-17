@@ -139,8 +139,13 @@ fun RobbieNavHost(
         composable(Routes.WRITE) {
             WriteScreen(
                 onBack = { navController.popBackStack() },
-                onSave = { title, text ->
-                    if (model.writeNote(title, text)) navController.popBackStack()
+                onSave = { title, text, done ->
+                    val accepted = model.writeNote(title, text) {
+                        done()
+                        navController.popBackStack()
+                    }
+                    // Nothing was stored (not paired yet): stay, with the text, and say why.
+                    if (!accepted) done()
                 },
             )
         }

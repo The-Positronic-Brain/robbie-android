@@ -17,6 +17,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -32,9 +33,16 @@ import androidx.compose.ui.unit.dp
  * someone typed is worse than any other failure this screen could have.
  */
 @Composable
-fun WriteScreen(onBack: () -> Unit, onSave: (title: String, text: String) -> Unit) {
+fun WriteScreen(
+    onBack: () -> Unit,
+    /** Called with a callback the caller runs once the note is stored on this phone. */
+    onSave: (title: String, text: String, done: () -> Unit) -> Unit,
+) {
     var title by rememberSaveable { mutableStateOf("") }
     var text by rememberSaveable { mutableStateOf("") }
+    // While the write is in flight: Save cannot be pressed twice, and the text stays on screen.
+    // Not saveable: after a restart there is no write in flight to wait for.
+    var saving by remember { mutableStateOf(false) }
 
     Scaffold(
         topBar = {
@@ -42,8 +50,14 @@ fun WriteScreen(onBack: () -> Unit, onSave: (title: String, text: String) -> Uni
                 title = { Text("Write a note") },
                 navigationIcon = { BackButton(onBack) },
                 actions = {
-                    TextButton(onClick = { onSave(title, text) }, enabled = text.isNotBlank()) {
-                        Text("Save")
+                    TextButton(
+                        onClick = {
+                            saving = true
+                            onSave(title, text) { saving = false }
+                        },
+                        enabled = text.isNotBlank() && !saving,
+                    ) {
+                        Text(if (saving) "Saving…" else "Save")
                     }
                 },
             )
