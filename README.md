@@ -213,7 +213,7 @@ writes it when it opens the project and offers to install any missing SDK packag
 
 Gradle itself must run on **Java 21**. `gradle/gradle-daemon-jvm.properties` pins that, so a
 newer Java on your `PATH`, or the one bundled with a recent Android Studio, is enough to start
-the wrapper: it finds (or downloads) a JDK 21 for the daemon. If your IDE still reports an
+the wrapper: it finds a JDK 21 for the daemon, or downloads one on first run (Gradle 8.14). If your IDE still reports an
 unsupported Java version, set Settings → Build Tools → Gradle → Gradle JDK to a 21.
 
 ### Checking a Room migration before someone's phone does
