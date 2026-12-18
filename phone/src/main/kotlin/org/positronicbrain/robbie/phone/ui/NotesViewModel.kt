@@ -10,8 +10,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import org.positronicbrain.robbie.core.AttentionPreferences
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.AudioEvidenceDetail
@@ -118,9 +116,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     private val commands: CommandDao = app.database.commands()
     private val _state = MutableStateFlow(NotesState())
     val state: StateFlow<NotesState> = _state.asStateFlow()
-    private val cacheMutex = Mutex()
-    /** Bumped on unpair so work started for the previous server cannot publish its answer. */
-    private var pairing = 0
+    private val pairing: Long get() = app.pairing
 
     init {
         _state.value = _state.value.copy(paired = app.credentials.load() != null)
@@ -140,7 +136,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     }
 
     /** Fill the screen from the local cache. Returns false when there is nothing remembered. */
-    private suspend fun showCached(started: Int): Boolean {
+    private suspend fun showCached(started: Long): Boolean {
         val notes = app.cache.notes()
         val missions = app.cache.missions()
         val notifications = app.cache.notifications()
@@ -165,9 +161,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         return true
     }
 
-    private suspend fun cacheIfCurrent(started: Int, write: suspend () -> Unit) {
-        cacheMutex.withLock { if (started == pairing) write() }
-    }
+    private suspend fun cacheIfCurrent(started: Long, write: suspend () -> Unit) =
+        app.cacheIfCurrent(started, write)
 
     /**
      * Pair this phone with a Brain Server (spec §7.5).
@@ -216,11 +211,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * discarding it here would delete something a person did.
      */
     fun unpair() {
-        pairing++
+        app.invalidatePairing()
         app.deviceAuth.unpair()
         InboxWorker.cancel(app)
         // Nothing of the previous person is left readable on this device (§19.5).
-        viewModelScope.launch { cacheMutex.withLock { app.cache.clear() } }
+        viewModelScope.launch { app.clearPairingCache() }
         _state.value = NotesState(paired = false, queued = _state.value.queued)
     }
 
@@ -238,8 +233,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * that matters.
      */
     fun refresh(userInitiated: Boolean = false) {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             if (started != pairing) return@launch
             if (userInitiated) _state.value = _state.value.copy(refreshing = true, error = null)
@@ -256,10 +251,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 if (started != pairing) return@launch
                 // §17.1 — remembered so the next launch, or the next tunnel, has something to
                 // show and something to correct.
-                cacheIfCurrent(started) {
-                    app.cache.putNotes(spaces, listed.items)
-                    app.cache.putMissions(missions)
-                }
+                cacheIfCurrent(started) { app.cache.putNotes(spaces, listed.items) }
+                cacheIfCurrent(started) { app.cache.putMissions(missions) }
                 if (started != pairing) return@launch
 
                 _state.value = _state.value.copy(
@@ -300,7 +293,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * Recordings before decisions: a citation of a transcript is a claim about evidence the
      * server has to have already. Both drains are no-ops when their queue is empty.
      */
-    private suspend fun sendWhatIsWaiting(started: Int) {
+    private suspend fun sendWhatIsWaiting(started: Long) {
         val uploads = app.uploader.drain()
         if (started != pairing) return
         val commands = app.commands.drain()
@@ -343,8 +336,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * poll of the only thing that stops it buzzing about news the person already read.
      */
     fun loadInbox() {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             runCatching { client.notifications(all = true) }
                 .onSuccess { listed ->
@@ -397,8 +390,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     }
 
     fun loadPreferences() {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             runCatching { client.attentionPreferences() }
                 .onSuccess {
@@ -408,8 +401,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     }
 
     fun savePreferences(preferences: AttentionPreferences) {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         // Shown immediately: the switches are the person's statement, and a settings screen
         // that snaps back while a request is in flight reads as the setting not having taken.
         _state.value = _state.value.copy(preferences = preferences)
@@ -428,8 +421,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     }
 
     fun loadDevices() {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             runCatching { client.devices() }
                 .onSuccess {
@@ -446,8 +439,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * a device you no longer have.
      */
     fun revokeDevice(deviceId: String) {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             runCatching { client.revokeDevice(deviceId) }
                 .onSuccess {
@@ -720,8 +713,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * could read it.
      */
     private fun loadReview(keepError: Boolean) {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingReview = true)
@@ -782,10 +775,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * search that quietly answered from a partial local copy would read as "not in my notes".
      */
     fun search(query: String) {
+        val started = pairing
         val client = app.client() ?: return
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return
-        val started = pairing
         viewModelScope.launch {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(searchQuery = trimmed, searching = true, error = null)
@@ -827,8 +820,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     fun loadKnown() = loadKnown(keepError = false)
 
     private fun loadKnown(keepError: Boolean) {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingKnown = true)
@@ -861,8 +854,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * points, and at a few hundred of them that is a visible stall on a phone.
      */
     fun loadGraph() {
-        val client = app.client() ?: return
         val started = pairing
+        val client = app.client() ?: return
         viewModelScope.launch {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingGraph = true)

@@ -2,6 +2,9 @@ package org.positronicbrain.robbie.phone
 
 import android.app.Application
 import androidx.room.Room
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.positronicbrain.robbie.core.BrainClient
 import org.positronicbrain.robbie.core.CommandSender
 import org.positronicbrain.robbie.core.Credentials
@@ -9,6 +12,7 @@ import org.positronicbrain.robbie.core.DeviceAuth
 import org.positronicbrain.robbie.core.HttpDeviceAuthApi
 import org.positronicbrain.robbie.core.KeystoreSigningKey
 import org.positronicbrain.robbie.core.NoteCache
+import org.positronicbrain.robbie.core.Notification
 import org.positronicbrain.robbie.core.OutboxDatabase
 import org.positronicbrain.robbie.core.Uploader
 import org.positronicbrain.robbie.phone.notify.Notifier
@@ -20,6 +24,31 @@ import org.positronicbrain.robbie.phone.notify.Notifier
  * a dependency-injection framework here would be more machinery than the thing it wires.
  */
 class RobbieApp : Application() {
+
+    private val pairingGeneration = AtomicLong()
+    private val pairingPostLock = Any()
+    private val cacheMutex = Mutex()
+
+    val pairing: Long get() = pairingGeneration.get()
+
+    /** Synchronous so in-flight work sees unpairing before the cache clear is scheduled. */
+    fun invalidatePairing() {
+        synchronized(pairingPostLock) { pairingGeneration.incrementAndGet() }
+    }
+
+    suspend fun cacheIfCurrent(started: Long, write: suspend () -> Unit) {
+        cacheMutex.withLock { if (started == pairing) write() }
+    }
+
+    suspend fun clearPairingCache() {
+        cacheMutex.withLock { cache.clear() }
+    }
+
+    /** Serialize posting with invalidation; the coroutine mutex also guards the posted mark. */
+    fun postIfCurrent(started: Long, notification: Notification): Boolean =
+        synchronized(pairingPostLock) {
+            started == pairing && notifier.post(notification)
+        }
 
     val credentials: Credentials by lazy { Credentials(this) }
 

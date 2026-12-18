@@ -34,12 +34,14 @@ class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
 
     override suspend fun doWork(): Result {
         val app = applicationContext as RobbieApp
+        val started = app.pairing
         val client = app.client() ?: return Result.success()
 
         return try {
             // The inbox itself, so the screen has something to show offline (§17.1).
             val all = client.notifications(all = true)
-            app.cache.putNotifications(all.items)
+            app.cacheIfCurrent(started) { app.cache.putNotifications(all.items) }
+            if (started != app.pairing) return Result.success()
 
             val undelivered = client.notifications(undelivered = true)
 
@@ -49,13 +51,17 @@ class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
              * restarted* poll from repeating what this phone showed before the server's mark
              * arrived. Either alone leaves a case where the same news buzzes twice.
              */
-            val fresh = app.cache.notPostedYet(undelivered.items)
-            val posted = fresh.filter { app.notifier.post(it) }
+            app.cacheIfCurrent(started) {
+                val fresh = app.cache.notPostedYet(undelivered.items)
+                val posted = fresh.filter { app.postIfCurrent(started, it) }
 
-            // Only what was actually shown. A post refused because the permission is not
-            // granted must stay unposted, or granting it later starts from a backlog that has
-            // already been marked as said.
-            if (posted.isNotEmpty()) app.cache.markPosted(posted.map { it.id })
+                // Only what was actually shown. A post refused because the permission is not
+                // granted must stay unposted, or granting it later starts from a backlog that has
+                // already been marked as said.
+                if (posted.isNotEmpty() && started == app.pairing) {
+                    app.cache.markPosted(posted.map { it.id })
+                }
+            }
 
             Result.success()
         } catch (error: Exception) {
