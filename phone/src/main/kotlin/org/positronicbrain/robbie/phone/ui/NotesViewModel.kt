@@ -10,6 +10,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.positronicbrain.robbie.core.AttentionPreferences
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.AudioEvidenceDetail
@@ -116,6 +118,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     private val commands: CommandDao = app.database.commands()
     private val _state = MutableStateFlow(NotesState())
     val state: StateFlow<NotesState> = _state.asStateFlow()
+    private val cacheMutex = Mutex()
+    /** Bumped on unpair so work started for the previous server cannot publish its answer. */
+    private var pairing = 0
 
     init {
         _state.value = _state.value.copy(paired = app.credentials.load() != null)
@@ -129,16 +134,19 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         }
         // What this phone already knows, before any network call — §17.1. A cold start with no
         // signal used to show an empty list, which is indistinguishable from having no notes.
-        viewModelScope.launch { showCached() }
+        val started = pairing
+        viewModelScope.launch { showCached(started) }
         refresh()
     }
 
     /** Fill the screen from the local cache. Returns false when there is nothing remembered. */
-    private suspend fun showCached(): Boolean {
+    private suspend fun showCached(started: Int): Boolean {
         val notes = app.cache.notes()
         val missions = app.cache.missions()
         val notifications = app.cache.notifications()
-        if (notes.isEmpty() && missions.isEmpty() && notifications.isEmpty()) return false
+        val unreadCount = app.cache.unreadCount()
+        if (started != pairing ||
+            (notes.isEmpty() && missions.isEmpty() && notifications.isEmpty())) return false
         _state.value = _state.value.copy(
             notes = if (notes.isEmpty()) _state.value.notes else notes,
             missions = if (missions.isEmpty()) _state.value.missions else missions,
@@ -147,7 +155,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             } else {
                 notifications
             },
-            unreadCount = app.cache.unreadCount(),
+            unreadCount = unreadCount,
             // Where a new recording goes when `/v1/me` cannot be reached. Taken from the last
             // note this phone saw, so recording works on a cold start with no signal — which is
             // the situation the whole outbox exists for.
@@ -155,6 +163,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             fromCache = true,
         )
         return true
+    }
+
+    private suspend fun cacheIfCurrent(started: Int, write: suspend () -> Unit) {
+        cacheMutex.withLock { if (started == pairing) write() }
     }
 
     /**
@@ -165,13 +177,16 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * someone to re-read a code that was correct ten minutes ago.
      */
     fun pair(baseUrl: String, code: String, deviceName: String) {
+        val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(loading = true, error = null)
             try {
                 app.deviceAuth.pair(baseUrl, code, deviceName.ifBlank { "Phone" })
                 // Proves the whole exchange rather than just the enrollment: this is the first
                 // request that uses a device token, and if it fails the pairing is worthless.
                 val me = app.client()!!.me()
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     paired = true,
                     spaceId = me.spaces.firstOrNull()?.id,
@@ -181,6 +196,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 InboxWorker.schedule(app)
                 UploadWorker.enqueue(app)
             } catch (error: Exception) {
+                if (started != pairing) return@launch
                 app.deviceAuth.unpair()
                 _state.value = _state.value.copy(
                     paired = false,
@@ -199,19 +215,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * work is kept: it belongs to whoever pairs this phone to the same server next, and
      * discarding it here would delete something a person did.
      */
-    /**
-     * Bumped on every unpair. A read still in flight when the phone is unpaired would otherwise
-     * land after the reset and put the previous person's claims or graph back on screen (§19.5);
-     * each one notes the generation it started in and drops its answer if that has changed.
-     */
-    private var pairing = 0
-
     fun unpair() {
         pairing++
         app.deviceAuth.unpair()
         InboxWorker.cancel(app)
         // Nothing of the previous person is left readable on this device (§19.5).
-        viewModelScope.launch { app.cache.clear() }
+        viewModelScope.launch { cacheMutex.withLock { app.cache.clear() } }
         _state.value = NotesState(paired = false, queued = _state.value.queued)
     }
 
@@ -230,7 +239,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun refresh(userInitiated: Boolean = false) {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             if (userInitiated) _state.value = _state.value.copy(refreshing = true, error = null)
             try {
                 val me = client.me()
@@ -242,10 +253,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 val missions = runCatching { client.listMissions(spaces).items }.getOrDefault(
                     _state.value.missions,
                 )
+                if (started != pairing) return@launch
                 // §17.1 — remembered so the next launch, or the next tunnel, has something to
                 // show and something to correct.
-                app.cache.putNotes(spaces, listed.items)
-                app.cache.putMissions(missions)
+                cacheIfCurrent(started) {
+                    app.cache.putNotes(spaces, listed.items)
+                    app.cache.putMissions(missions)
+                }
+                if (started != pairing) return@launch
 
                 _state.value = _state.value.copy(
                     paired = true,
@@ -257,9 +272,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 )
 
                 loadInbox()
-                if (userInitiated) sendWhatIsWaiting()
+                if (userInitiated) sendWhatIsWaiting(started)
             } catch (error: Exception) {
-                showCached()
+                if (started != pairing) return@launch
+                showCached(started)
+                if (started != pairing) return@launch
                 // Offline is the normal case, not an error worth shouting about: the queue is
                 // still visible and still growing.
                 _state.value = _state.value.copy(
@@ -270,7 +287,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     },
                 )
             } finally {
-                if (userInitiated) _state.value = _state.value.copy(refreshing = false)
+                if (userInitiated && started == pairing) {
+                    _state.value = _state.value.copy(refreshing = false)
+                }
             }
         }
     }
@@ -281,9 +300,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * Recordings before decisions: a citation of a transcript is a claim about evidence the
      * server has to have already. Both drains are no-ops when their queue is empty.
      */
-    private suspend fun sendWhatIsWaiting() {
+    private suspend fun sendWhatIsWaiting(started: Int) {
         val uploads = app.uploader.drain()
+        if (started != pairing) return
         val commands = app.commands.drain()
+        if (started != pairing) return
 
         val sent = uploads.sent + commands.sent
         val stuck = uploads.deferred + commands.deferred
@@ -304,7 +325,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 val client = app.client() ?: return@runCatching
                 val spaces = client.me().spaces.map { it.id }
                 val listed = client.listVoiceNotes(spaces)
-                app.cache.putNotes(spaces, listed.items)
+                if (started != pairing) return@runCatching
+                cacheIfCurrent(started) { app.cache.putNotes(spaces, listed.items) }
+                if (started != pairing) return@runCatching
                 _state.value = _state.value.copy(notes = listed.items, fromCache = false)
             }
         }
@@ -321,20 +344,27 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun loadInbox() {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
             runCatching { client.notifications(all = true) }
                 .onSuccess { listed ->
-                    app.cache.putNotifications(listed.items)
+                    if (started != pairing) return@onSuccess
+                    cacheIfCurrent(started) { app.cache.putNotifications(listed.items) }
+                    if (started != pairing) return@onSuccess
                     _state.value = _state.value.copy(
                         notifications = listed.items,
                         unreadCount = listed.unreadCount,
                     )
                 }
                 .onFailure {
+                    if (started != pairing) return@onFailure
                     // Whatever this phone remembers is better than an empty screen (§17.1).
+                    val notifications = app.cache.notifications()
+                    val unreadCount = app.cache.unreadCount()
+                    if (started != pairing) return@onFailure
                     _state.value = _state.value.copy(
-                        notifications = app.cache.notifications(),
-                        unreadCount = app.cache.unreadCount(),
+                        notifications = notifications,
+                        unreadCount = unreadCount,
                     )
                 }
         }
@@ -342,37 +372,54 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     /** Mark specific notifications read, or all of them when [ids] is null. */
     fun markRead(ids: List<String>? = null) {
+        val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             // Locally first, so the badge clears under the person's thumb rather than after a
             // round trip. The next refresh reconciles with the server's answer.
-            app.cache.markRead(ids)
+            cacheIfCurrent(started) { app.cache.markRead(ids) }
+            if (started != pairing) return@launch
+            val notifications = app.cache.notifications()
+            val unreadCount = app.cache.unreadCount()
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(
-                notifications = app.cache.notifications(),
-                unreadCount = app.cache.unreadCount(),
+                notifications = notifications,
+                unreadCount = unreadCount,
             )
             val client = app.client() ?: return@launch
             runCatching { client.markNotificationsRead(ids) }
-                .onSuccess { _state.value = _state.value.copy(unreadCount = it.unreadCount) }
+                .onSuccess {
+                    if (started == pairing) {
+                        _state.value = _state.value.copy(unreadCount = it.unreadCount)
+                    }
+                }
         }
     }
 
     fun loadPreferences() {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
             runCatching { client.attentionPreferences() }
-                .onSuccess { _state.value = _state.value.copy(preferences = it) }
+                .onSuccess {
+                    if (started == pairing) _state.value = _state.value.copy(preferences = it)
+                }
         }
     }
 
     fun savePreferences(preferences: AttentionPreferences) {
         val client = app.client() ?: return
+        val started = pairing
         // Shown immediately: the switches are the person's statement, and a settings screen
         // that snaps back while a request is in flight reads as the setting not having taken.
         _state.value = _state.value.copy(preferences = preferences)
         viewModelScope.launch {
             runCatching { client.updateAttentionPreferences(preferences) }
-                .onSuccess { _state.value = _state.value.copy(preferences = it) }
+                .onSuccess {
+                    if (started == pairing) _state.value = _state.value.copy(preferences = it)
+                }
                 .onFailure {
+                    if (started != pairing) return@onFailure
                     _state.value = _state.value.copy(
                         error = it.message ?: "That setting did not reach the brain.",
                     )
@@ -382,9 +429,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     fun loadDevices() {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
             runCatching { client.devices() }
-                .onSuccess { _state.value = _state.value.copy(devices = it.items) }
+                .onSuccess {
+                    if (started == pairing) _state.value = _state.value.copy(devices = it.items)
+                }
         }
     }
 
@@ -397,13 +447,16 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun revokeDevice(deviceId: String) {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
             runCatching { client.revokeDevice(deviceId) }
                 .onSuccess {
+                    if (started != pairing) return@onSuccess
                     loadDevices()
                     _state.value = _state.value.copy(message = "That device can no longer connect.")
                 }
                 .onFailure {
+                    if (started != pairing) return@onFailure
                     _state.value = _state.value.copy(error = it.message ?: "Could not revoke it.")
                 }
         }
@@ -422,9 +475,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * When both answer, the server wins. When only the cache does, the screen says so.
      */
     fun open(evidenceId: String) {
+        val started = pairing
         viewModelScope.launch {
             val note = _state.value.notes.firstOrNull { it.id == evidenceId }
             val cached = app.cache.transcript(evidenceId)
+            if (started != pairing) return@launch
             if (cached != null && note != null) {
                 _state.value = _state.value.copy(
                     open = detailOf(note, cached),
@@ -443,10 +498,13 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             }
             runCatching { client.voiceNote(evidenceId) }
                 .onSuccess {
-                    app.cache.putTranscript(it)
+                    if (started != pairing) return@onSuccess
+                    cacheIfCurrent(started) { app.cache.putTranscript(it) }
+                    if (started != pairing) return@onSuccess
                     _state.value = _state.value.copy(open = it, openingNote = false, error = null)
                 }
                 .onFailure {
+                    if (started != pairing) return@onFailure
                     // Offline with nothing remembered is the only case worth reporting: a note
                     // this phone has opened before is on the screen already.
                     _state.value = _state.value.copy(
@@ -501,10 +559,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun saveTranscript(evidenceId: String, edits: Map<String, TranscriptEdit>) {
         val detail = _state.value.open ?: return
+        val started = pairing
         val patches = transcriptPatches(detail.transcript, edits)
         if (patches.isEmpty()) return
 
         viewModelScope.launch {
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(savingTranscript = true, error = null)
 
             commands.insert(
@@ -513,9 +573,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             // Show the person their own edit immediately. Without this a line they just fixed
             // still reads the way the machine heard it until the phone finds signal, which is
             // indistinguishable from the edit having been thrown away.
-            app.cache.applyCorrectionLocally(evidenceId, patches)
+            cacheIfCurrent(started) { app.cache.applyCorrectionLocally(evidenceId, patches) }
+            if (started != pairing) return@launch
 
             val result = app.commands.drain()
+            if (started != pairing) return@launch
             // A correction made with no signal used to have nothing scheduled to send it: only
             // recording enqueued a worker, so a person who corrected a transcript and did not
             // then record anything waited until the next cold start.
@@ -524,9 +586,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             // The server decides which lines count as corrected and which went back to the
             // model's own words, so its answer replaces the local one as soon as there is one.
             val fresh = runCatching { app.client()?.voiceNote(evidenceId) }.getOrNull()
-            fresh?.let { app.cache.putTranscript(it) }
+            if (started != pairing) return@launch
+            fresh?.let { cacheIfCurrent(started) { app.cache.putTranscript(it) } }
+            if (started != pairing) return@launch
             val shown = fresh
                 ?: app.cache.transcript(evidenceId)?.let { detail.copy(transcript = it) }
+            if (started != pairing) return@launch
 
             _state.value = _state.value.copy(
                 open = shown ?: _state.value.open,
@@ -554,6 +619,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun cite(line: TranscriptSegment, statement: String, missionId: String?, claimType: String) {
         val detail = _state.value.open ?: return
+        val started = pairing
 
         viewModelScope.launch {
             commands.insert(
@@ -569,6 +635,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             )
 
             val result = app.commands.drain()
+            if (started != pairing) return@launch
             if (result.deferred > 0) UploadWorker.enqueue(app)
             _state.value = _state.value.copy(
                 message = when {
@@ -597,6 +664,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun writeNote(title: String, text: String, onResult: (error: String?) -> Unit) {
         val spaceId = _state.value.spaceId
+        val started = pairing
         when {
             spaceId == null -> {
                 onResult("No space to write into. Pair this phone with your Brain Server first.")
@@ -617,6 +685,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
             // Sending is the optimisation, not the promise: the note is already kept.
             val result = runCatching { app.commands.drain() }.getOrNull()
+            if (started != pairing) return@launch
             if (result == null || result.deferred > 0) UploadWorker.enqueue(app)
             _state.value = _state.value.copy(
                 message = when {
@@ -652,17 +721,21 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     private fun loadReview(keepError: Boolean) {
         val client = app.client() ?: return
+        val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingReview = true)
             try {
                 val spaces = client.me().spaces.map { it.id }
                 val queue = if (spaces.isEmpty()) emptyList() else client.reviewQueue(spaces).items
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     review = queue,
                     loadingReview = false,
                     error = if (keepError) _state.value.error else null,
                 )
             } catch (error: Exception) {
+                if (started != pairing) return@launch
                 _state.value = _state.value.copy(
                     loadingReview = false,
                     error = error.message ?: "Could not reach the Brain Server.",
@@ -714,6 +787,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         if (trimmed.isEmpty()) return
         val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(searchQuery = trimmed, searching = true, error = null)
             try {
                 val spaces = client.me().spaces.map { it.id }
@@ -756,6 +830,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         val client = app.client() ?: return
         val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingKnown = true)
             try {
                 val spaces = client.me().spaces.map { it.id }
@@ -789,6 +864,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         val client = app.client() ?: return
         val started = pairing
         viewModelScope.launch {
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingGraph = true)
             try {
                 val spaces = client.me().spaces.map { it.id }
@@ -833,21 +909,25 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         sent: String,
         reload: (keepError: Boolean) -> Unit = { keepError -> loadReview(keepError) },
     ) {
+        val started = pairing
         viewModelScope.launch {
             commands.insert(command)
             val result = app.commands.drain()
+            if (started != pairing) return@launch
             if (result.deferred > 0) UploadWorker.enqueue(app)
+            val refusedReason = if (result.refused > 0) {
+                commands.refusedReason(command.clientCommandId) ?: "The brain refused that."
+            } else {
+                null
+            }
+            if (started != pairing) return@launch
             _state.value = _state.value.copy(
                 message = when {
                     result.refused > 0 -> null
                     result.sent > 0 -> sent
                     else -> "Saved on this phone. It will reach the brain when there is signal."
                 },
-                error = if (result.refused > 0) {
-                    commands.refusedReason(command.clientCommandId) ?: "The brain refused that."
-                } else {
-                    null
-                },
+                error = refusedReason,
             )
             if (result.sent > 0 || result.refused > 0) reload(true)
         }
