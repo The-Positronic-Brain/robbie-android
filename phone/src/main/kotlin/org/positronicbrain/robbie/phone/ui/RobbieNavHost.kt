@@ -204,9 +204,15 @@ fun RobbieNavHost(
                 loading = state.loadingGraph,
                 error = state.error,
                 voiceNoteIds = state.notes.map { it.id }.toSet(),
+                doubtIds = state.review.orEmpty().filter { it.inDoubt }.map { it.id }.toSet(),
                 onBack = { navController.popBackStack() },
-                onRefresh = { model.loadGraph() },
+                onRefresh = {
+                    model.loadGraph()
+                    model.loadReview()
+                },
                 onOpenNote = { navController.navigate(Routes.note(it)) },
+                onOpenReview = { navController.navigate(Routes.REVIEW) },
+                onWithdraw = model::withdrawBelief,
             )
         }
 

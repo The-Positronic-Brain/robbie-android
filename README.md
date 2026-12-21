@@ -409,3 +409,10 @@ adb -s <watch-address:port> install wear/build/outputs/apk/debug/wear-debug.apk
 **Status: built and unit-tested on the JVM only; not yet run on a watch.** The Data Layer
 transfer, the microphone service with the screen off, and the phone-side receiver have not been
 exercised on hardware.
+
+## Notices
+
+The graph screen's node and toolbar icons (`phone/src/main/res/drawable/ic_lucide_*.xml`) are
+[Lucide](https://lucide.dev) icons converted to Android vector drawables. Lucide is licensed
+under the ISC licence (Copyright (c) for Lucide Contributors; portions Copyright (c) 2013-2022
+Cole Bemis, Feather, MIT). The licence text is at https://github.com/lucide-icons/lucide/blob/main/LICENSE.

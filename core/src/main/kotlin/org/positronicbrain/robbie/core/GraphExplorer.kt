@@ -1,0 +1,328 @@
+package org.positronicbrain.robbie.core
+
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+
+/*
+ * The pure half of the graph explorer: what to show, how each thing is encoded, where the camera
+ * goes. Nothing here draws; the phone module maps these names onto colours, icons and strokes.
+ * Kept in :core so it can be tested on the JVM and so the web app's semantics can be matched.
+ */
+
+/** The silhouette of a node. Kind is never carried by colour alone: shape and icon say it too. */
+enum class NodeShape { CIRCLE, ROUNDED_SQUARE, HEXAGON, DIAMOND }
+
+fun nodeShape(kind: String): NodeShape = when (kind) {
+    "entity" -> NodeShape.CIRCLE
+    "claim" -> NodeShape.ROUNDED_SQUARE
+    "evidence" -> NodeShape.HEXAGON
+    "mission" -> NodeShape.DIAMOND
+    else -> NodeShape.CIRCLE
+}
+
+/** The review state of a claim, in the server's words. */
+enum class ClaimState(val wire: String, val label: String) {
+    PROPOSED("proposed", "Proposed"),
+    TENTATIVE("tentative", "Tentative"),
+    ACCEPTED("accepted", "Accepted"),
+    REJECTED("rejected", "Rejected"),
+    RETRACTED("retracted", "Withdrawn"),
+    SUPERSEDED("superseded", "Replaced"),
+    ;
+
+    companion object {
+        fun fromWire(value: String?): ClaimState? = entries.firstOrNull { it.wire == value }
+    }
+}
+
+/**
+ * Where a claim stands, as the picture shows it. [contested] and [needsReview] only flag an
+ * accepted claim: one has a `contradicts` line to or from it, the other was accepted and a
+ * premise beneath it has since moved (ADR 0012).
+ */
+data class ClaimStatus(
+    val state: ClaimState = ClaimState.ACCEPTED,
+    val contested: Boolean = false,
+    val needsReview: Boolean = false,
+) {
+    /** Outline: solid for settled, dashed for suggestions, dotted for tentative. */
+    val outline: Outline
+        get() = when (state) {
+            ClaimState.PROPOSED -> Outline.DASHED
+            ClaimState.TENTATIVE -> Outline.DOTTED
+            else -> Outline.SOLID
+        }
+
+    /** Retracted, superseded and rejected claims recede; the rest are fully drawn. */
+    val faded: Boolean
+        get() = state == ClaimState.REJECTED || state == ClaimState.RETRACTED || state == ClaimState.SUPERSEDED
+
+    /** A warning ring (plus a glyph) around the node. */
+    val warning: Boolean get() = !faded && (contested || needsReview)
+
+    /** The few words shown beside the state in lists and the details sheet. */
+    val caption: String
+        get() = buildList {
+            add(state.label)
+            if (contested) add("contested")
+            if (needsReview) add("needs a re-read")
+        }.joinToString(" · ")
+}
+
+enum class Outline { SOLID, DASHED, DOTTED }
+
+/**
+ * The graph endpoint sends accepted claims only and puts the claim type in `detail`, so a state
+ * on the wire is honoured when a newer server sends one in `detail`, and otherwise a claim is
+ * accepted. [doubtIds] are claims the review queue says need a re-read.
+ */
+fun claimStatus(node: GraphNode, contradicted: Set<String>, doubtIds: Set<String>): ClaimStatus {
+    if (node.kind != "claim") return ClaimStatus()
+    val state = ClaimState.fromWire(node.detail) ?: ClaimState.ACCEPTED
+    return ClaimStatus(
+        state = state,
+        contested = node.id in contradicted,
+        needsReview = node.id in doubtIds,
+    )
+}
+
+enum class Dash { SOLID, DASHED, DOTTED, LONG_DASH }
+
+/** How a line is drawn. Every kind differs in stroke, not just colour; [danger] ones are red. */
+data class EdgeStyle(
+    val dash: Dash,
+    val arrowAtTarget: Boolean,
+    val arrowAtSource: Boolean = false,
+    val widthDp: Float,
+    val danger: Boolean = false,
+)
+
+fun edgeStyle(kind: String): EdgeStyle = when (kind) {
+    "supports" -> EdgeStyle(Dash.SOLID, arrowAtTarget = true, widthDp = 1.6f)
+    "refutes" -> EdgeStyle(Dash.LONG_DASH, arrowAtTarget = true, widthDp = 2.2f, danger = true)
+    "contradicts" -> EdgeStyle(Dash.DASHED, arrowAtTarget = true, arrowAtSource = true, widthDp = 3f, danger = true)
+    "depends_on" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = true, widthDp = 2f)
+    "in_mission" -> EdgeStyle(Dash.SOLID, arrowAtTarget = false, widthDp = 1f)
+    "mentions" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = false, widthDp = 1.2f)
+    else -> EdgeStyle(Dash.SOLID, arrowAtTarget = false, widthDp = 1f)
+}
+
+/** The names the legend and the filter chips use, in a fixed order. */
+val GRAPH_NODE_KINDS = listOf("entity", "claim", "evidence", "mission")
+val GRAPH_EDGE_KINDS = listOf("supports", "refutes", "contradicts", "depends_on", "mentions", "in_mission")
+
+fun nodeKindChipName(kind: String): String = when (kind) {
+    "entity" -> "People & places"
+    "claim" -> "Claims"
+    "evidence" -> "Notes"
+    "mission" -> "Missions"
+    else -> kind
+}
+
+fun edgeKindChipName(kind: String): String = when (kind) {
+    "supports" -> "Supports"
+    "refutes" -> "Counts against"
+    "contradicts" -> "Contradicts"
+    "depends_on" -> "Rests on"
+    "mentions" -> "Names"
+    "in_mission" -> "In mission"
+    else -> kind.replace('_', ' ')
+}
+
+/** What the person has switched off; nothing hidden by default. */
+data class GraphFilter(
+    val hiddenKinds: Set<String> = emptySet(),
+    val hiddenStates: Set<ClaimState> = emptySet(),
+    val hiddenEdgeKinds: Set<String> = emptySet(),
+) {
+    val active: Boolean get() = hiddenKinds.isNotEmpty() || hiddenStates.isNotEmpty() || hiddenEdgeKinds.isNotEmpty()
+}
+
+/** A graph with its adjacency worked out once, so every tap does not rescan the edges. */
+class GraphIndex(val graph: BeliefGraph, doubtIds: Set<String> = emptySet()) {
+    val byId: Map<String, GraphNode> = graph.nodes.associateBy { it.id }
+    private val adjacency: Map<String, List<GraphNeighbour>>
+    val degree: Map<String, Int>
+    val status: Map<String, ClaimStatus>
+    val maxDegree: Int
+
+    init {
+        val adj = HashMap<String, MutableList<GraphNeighbour>>()
+        val contradicted = HashSet<String>()
+        for (edge in graph.edges) {
+            val s = byId[edge.source] ?: continue
+            val t = byId[edge.target] ?: continue
+            if (edge.kind == "contradicts") {
+                contradicted += edge.source
+                contradicted += edge.target
+            }
+            adj.getOrPut(s.id) { mutableListOf() } += GraphNeighbour(edge, t, outgoing = true)
+            adj.getOrPut(t.id) { mutableListOf() } += GraphNeighbour(edge, s, outgoing = false)
+        }
+        adjacency = adj
+        degree = adj.mapValues { it.value.size }
+        maxDegree = degree.values.maxOrNull() ?: 0
+        status = graph.nodes.filter { it.kind == "claim" }
+            .associate { it.id to claimStatus(it, contradicted, doubtIds) }
+    }
+
+    fun neighbours(id: String): List<GraphNeighbour> = adjacency[id].orEmpty()
+    fun degreeOf(id: String): Int = degree[id] ?: 0
+
+    /** Whether a node survives the kind and state filters. */
+    fun passes(node: GraphNode, filter: GraphFilter): Boolean {
+        if (node.kind in filter.hiddenKinds) return false
+        val st = status[node.id]
+        return st == null || st.state !in filter.hiddenStates
+    }
+
+    /** The most connected nodes, people and projects first on a tie. */
+    fun top(count: Int, filter: GraphFilter): List<GraphNode> =
+        graph.nodes.filter { passes(it, filter) && degreeOf(it.id) > 0 }
+            .sortedWith(
+                compareByDescending<GraphNode> { degreeOf(it.id) }
+                    .thenBy { GRAPH_NODE_KINDS.indexOf(it.kind).let { i -> if (i < 0) 99 else i } }
+                    .thenBy { it.label },
+            )
+            .take(count)
+}
+
+/** What is on screen now, and how many neighbours each shown node still has out of sight. */
+data class VisibleGraph(
+    val nodeIds: Set<String>,
+    val edges: List<GraphEdge>,
+    val hidden: Map<String, Int>,
+)
+
+const val INITIAL_FOCUS = 18
+
+/**
+ * The focused neighbourhood: the top nodes by degree (or whatever [expanded] and [selected] add),
+ * the selected node with everything one line away, and the neighbours of each expanded node.
+ * Filters apply last. Positions come from one layout of the whole graph, so showing more never
+ * moves what is already there.
+ */
+fun visibleGraph(
+    index: GraphIndex,
+    filter: GraphFilter,
+    selected: String?,
+    expanded: Set<String>,
+    initial: Int = INITIAL_FOCUS,
+): VisibleGraph {
+    val shown = LinkedHashSet<String>()
+    index.top(initial, filter).forEach { shown += it.id }
+    for (id in expanded) {
+        if (id in index.byId) shown += id
+        index.neighbours(id).forEach { shown += it.other.id }
+    }
+    if (selected != null && selected in index.byId) {
+        shown += selected
+        index.neighbours(selected).forEach { shown += it.other.id }
+    }
+    val ids = shown.filter { id -> index.byId[id]?.let { index.passes(it, filter) } == true }.toSet()
+    val edges = index.graph.edges.filter {
+        it.source in ids && it.target in ids && it.kind !in filter.hiddenEdgeKinds
+    }
+    val hidden = HashMap<String, Int>()
+    for (id in ids) {
+        val n = index.neighbours(id).count {
+            it.other.id !in ids && index.passes(it.other, filter) && it.edge.kind !in filter.hiddenEdgeKinds
+        }
+        if (n > 0) hidden[id] = n
+    }
+    return VisibleGraph(ids, edges, hidden)
+}
+
+/** 0 for a lone node to 1 for the best connected: sizes the node. */
+fun nodeImportance(degree: Int, maxDegree: Int): Float {
+    if (degree <= 0 || maxDegree <= 0) return 0f
+    return (ln(1.0 + degree) / ln(1.0 + max(maxDegree, 2))).toFloat().coerceIn(0f, 1f)
+}
+
+/** Radius in dp of a node of the given importance. */
+fun nodeRadiusDp(importance: Float): Float = 15f + 11f * importance.coerceIn(0f, 1f)
+
+/** One line of a label: whitespace collapsed, cut at a word where possible, with an ellipsis. */
+fun truncateLabel(text: String, max: Int): String {
+    val clean = text.trim().replace(Regex("\\s+"), " ")
+    if (clean.length <= max) return clean
+    if (max <= 1) return "…"
+    val cut = clean.take(max - 1)
+    val space = cut.lastIndexOf(' ')
+    val base = if (space >= max / 2) cut.substring(0, space) else cut
+    return base.trimEnd(',', ';', ':', '.', ' ') + "…"
+}
+
+/** A label wanting a place on screen, in pixels: [x],[y] is the centre of its top edge. */
+data class LabelCandidate(val id: String, val x: Float, val y: Float, val width: Float, val height: Float, val priority: Float)
+
+/**
+ * Which labels to draw so none overlaps another or a node ([obstacles] as x,y,radius). Highest
+ * priority first, greedy: cheap enough to run on every frame at a few hundred candidates.
+ */
+fun pickLabels(candidates: List<LabelCandidate>, obstacles: List<FloatArray> = emptyList(), limit: Int = 40): Set<String> {
+    val placed = ArrayList<LabelCandidate>()
+    for (c in candidates.sortedByDescending { it.priority }) {
+        if (placed.size >= limit) break
+        val l = c.x - c.width / 2
+        val r = c.x + c.width / 2
+        val t = c.y
+        val b = c.y + c.height
+        val clashLabel = placed.any {
+            l < it.x + it.width / 2 && r > it.x - it.width / 2 && t < it.y + it.height && b > it.y
+        }
+        if (clashLabel) continue
+        val clashNode = obstacles.any { o ->
+            val nx = o[0].coerceIn(l, r)
+            val ny = o[1].coerceIn(t, b)
+            (nx - o[0]) * (nx - o[0]) + (ny - o[1]) * (ny - o[1]) < o[2] * o[2]
+        }
+        if (clashNode) continue
+        placed += c
+    }
+    return placed.map { it.id }.toSet()
+}
+
+/** screen = point * scale + (offsetX, offsetY). */
+data class Camera(val scale: Float, val offsetX: Float, val offsetY: Float) {
+    fun toScreenX(x: Float) = x * scale + offsetX
+    fun toScreenY(y: Float) = y * scale + offsetY
+    fun toWorldX(x: Float) = (x - offsetX) / scale
+    fun toWorldY(y: Float) = (y - offsetY) / scale
+
+    /** Zoom by [factor] about a screen point, keeping the point under the finger still. */
+    fun zoomAbout(px: Float, py: Float, factor: Float, minScale: Float, maxScale: Float): Camera {
+        val next = (scale * factor).coerceIn(minScale, maxScale)
+        val k = next / scale
+        return Camera(next, px - (px - offsetX) * k, py - (py - offsetY) * k)
+    }
+}
+
+/** The camera that fits [points] in a view of [w]×[h] pixels with [padding], never closer than [maxScale]. */
+fun fitCamera(points: Collection<GraphPoint>, w: Float, h: Float, padding: Float, maxScale: Float): Camera {
+    if (points.isEmpty() || w <= 0f || h <= 0f) return Camera(1f, 0f, 0f)
+    val minX = points.minOf { it.x }
+    val maxX = points.maxOf { it.x }
+    val minY = points.minOf { it.y }
+    val maxY = points.maxOf { it.y }
+    val sx = (w - 2 * padding) / max(maxX - minX, 1f)
+    val sy = (h - 2 * padding) / max(maxY - minY, 1f)
+    val scale = min(min(sx, sy), maxScale).coerceAtLeast(0.01f)
+    val cx = (minX + maxX) / 2
+    val cy = (minY + maxY) / 2
+    return Camera(scale, w / 2 - cx * scale, h / 2 - cy * scale)
+}
+
+/** Nodes matching [query], best first: label prefix, then word start, then anywhere. */
+fun searchNodes(index: GraphIndex, query: String, limit: Int = 30): List<GraphNode> {
+    if (query.isBlank()) return emptyList()
+    return index.graph.nodes
+        .filter { containsFolded(it.label, query) }
+        .sortedWith(
+            compareBy<GraphNode> { if (containsFolded(it.label.take(query.trim().length), query)) 0 else 1 }
+                .thenByDescending { index.degreeOf(it.id) }
+                .thenBy { it.label },
+        )
+        .take(limit)
+}

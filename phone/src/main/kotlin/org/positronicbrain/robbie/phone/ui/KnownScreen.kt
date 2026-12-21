@@ -245,7 +245,7 @@ private fun BeliefCard(belief: Belief, queued: Boolean, onWithdraw: () -> Unit) 
  * so it is asked for here rather than filled in. The common ones are one tap away.
  */
 @Composable
-private fun WithdrawDialog(
+internal fun WithdrawDialog(
     belief: Belief,
     onCancel: () -> Unit,
     onConfirm: (String) -> Unit,
