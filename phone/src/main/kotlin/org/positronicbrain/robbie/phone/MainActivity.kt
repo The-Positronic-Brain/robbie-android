@@ -103,6 +103,9 @@ class MainActivity : ComponentActivity() {
                 var amplitude by remember { mutableIntStateOf(0) }
                 var pendingTitle by remember { mutableStateOf("") }
                 var pendingDiarize by remember { mutableStateOf(false) }
+                // Set by the first Stop; the recording is still finishing until it comes back,
+                // so a second tap must not replace the title and voices with the cleared ones.
+                var stopRequested by remember { mutableStateOf(false) }
 
                 /*
                  * The elapsed time is measured from the service's own start point, not from
@@ -140,6 +143,7 @@ class MainActivity : ComponentActivity() {
                             model.enqueue(recording, pendingTitle, pendingDiarize)
                             pendingTitle = ""
                             pendingDiarize = false
+                            stopRequested = false
                             // Ask for a drain now. WorkManager waits for a connection if there
                             // is none, which is the whole point of asking rather than sending.
                             UploadWorker.enqueue(this@MainActivity)
@@ -205,14 +209,18 @@ class MainActivity : ComponentActivity() {
                                 // The home screen lets a title and the voices switch be set
                                 // while recording, so they are taken again on the way out. The
                                 // recording comes back after this, and is filed with them.
-                                pendingTitle = title
-                                pendingDiarize = diarize
+                                if (!stopRequested) {
+                                    pendingTitle = title
+                                    pendingDiarize = diarize
+                                    stopRequested = true
+                                }
                                 RecordingService.stop(this@MainActivity)
                             } else if (ensurePermissions()) {
                                 // Held until the recording comes back, because the service
                                 // knows nothing about titles and should not have to.
                                 pendingTitle = title
                                 pendingDiarize = diarize
+                                stopRequested = false
                                 RecordingService.start(
                                     this@MainActivity,
                                     model.newRecordingFile(),
