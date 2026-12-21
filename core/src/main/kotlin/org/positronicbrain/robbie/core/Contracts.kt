@@ -211,6 +211,44 @@ data class MissionListItem(
 @Serializable
 data class MissionList(val items: List<MissionListItem> = emptyList())
 
+/** An agent's suggested answer on `GET /v1/open-loops`: never a settled one (ADR 0023). */
+@Serializable
+data class OpenLoopProposal(
+    val answer: String,
+    @SerialName("proposed_at") val proposedAt: String? = null,
+    @SerialName("proposed_by_agent_id") val proposedByAgentId: String? = null,
+)
+
+/**
+ * One row of `GET /v1/open-loops`: a question with or without a mission.
+ *
+ * [answer] is a person's, only ever set once answered. While open, an agent's suggestion is in
+ * [proposal] and nowhere else.
+ */
+@Serializable
+data class OpenLoopListItem(
+    val id: String,
+    @SerialName("space_id") val spaceId: String,
+    @SerialName("mission_id") val missionId: String? = null,
+    @SerialName("mission_title") val missionTitle: String? = null,
+    val question: String,
+    @SerialName("loop_type") val loopType: String = "question",
+    val status: String = "open",
+    @SerialName("blocked_on") val blockedOn: String? = null,
+    @SerialName("due_at") val dueAt: String? = null,
+    val answer: String? = null,
+    @SerialName("answered_at") val answeredAt: String? = null,
+    val proposal: OpenLoopProposal? = null,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+)
+
+@Serializable
+data class OpenLoopList(
+    val items: List<OpenLoopListItem> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+)
+
 /**
  * One claim waiting on a person (§3.4, Epic K03): `GET /v1/claims/review-queue`.
  *
@@ -347,6 +385,8 @@ data class CommandEnvelope(
     @SerialName("command_type") val commandType: String,
     @SerialName("payload_hash") val payloadHash: String,
     val payload: JsonElement,
+    /** Optimistic concurrency (§10.3): a mission move names the revision the person saw. */
+    @SerialName("expected_version") val expectedVersion: Int? = null,
 )
 
 @Serializable
@@ -365,6 +405,8 @@ data class BatchedCommandResult(
      * between a dropped socket and a refusal, decided once on the side that knows which it was.
      */
     val retryable: Boolean = false,
+    /** What the command produced, e.g. `{"missionId": ...}` for `mission.create`. */
+    val result: JsonElement? = null,
 )
 
 @Serializable

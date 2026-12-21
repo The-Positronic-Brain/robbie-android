@@ -28,7 +28,7 @@ enum class AttentionKind {
     IN_DOUBT,
     REFUSED,
     PROPOSALS,
-    /** Open questions on open missions; an agent's proposed answer waits here too. */
+    /** Every open question, loose or on a mission; an agent's proposed answer waits here too. */
     OPEN_QUESTIONS,
     /** Missions in review: only a person closes one (ADR 0023). */
     MISSIONS_TO_CLOSE,
@@ -67,6 +67,8 @@ fun homeSummary(
     review: List<ReviewClaim>?,
     unread: Int,
     missions: List<MissionListItem>,
+    /** Every open question, read from `GET /v1/open-loops`; null until it has been read. */
+    openQuestionCount: Int? = null,
 ): HomeSummary {
     val inDoubt = review?.count { it.inDoubt }
     val proposals = review?.count { !it.inDoubt }
@@ -80,7 +82,7 @@ fun homeSummary(
         commands.count { it.state == PendingCommand.STATE_REFUSED }
     val stages = notes.map { noteStage(it.ingestState) }
     val failed = stages.count { it == NoteStage.FAILED }
-    val openQuestions = openQuestionTotal(missions)
+    val openQuestions = openQuestionCount ?: openQuestionTotal(missions)
 
     val attention = listOf(
         AttentionItem(AttentionKind.IN_DOUBT, inDoubt ?: 0),

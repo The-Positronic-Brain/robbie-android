@@ -319,13 +319,56 @@ enum class OpenQuestionState {
     OPEN,
 }
 
-/** An open question with the mission it belongs to, for a list across missions. */
+/**
+ * An open question for a list across missions. A loose question has no mission: [missionId] and
+ * [missionTitle] are null and the screen shows no mission line for it.
+ */
 data class OpenQuestion(
     val loop: OpenLoop,
-    val missionId: String,
-    val missionTitle: String,
+    val missionId: String?,
+    val missionTitle: String?,
     val spaceId: String,
 )
+
+/** A row of `GET /v1/open-loops` as the question card reads it. */
+fun OpenLoopListItem.toOpenQuestion(): OpenQuestion = OpenQuestion(
+    loop = OpenLoop(
+        id = id,
+        question = question,
+        loopType = loopType,
+        blockedOn = blockedOn,
+        dueAt = dueAt,
+        // Only the agent's suggestion, never `answer`: that is a person's, and only on a loop
+        // that is no longer open.
+        proposedAnswer = proposal?.answer,
+        proposedAt = proposal?.proposedAt,
+    ),
+    missionId = missionId,
+    missionTitle = missionTitle?.takeIf { it.isNotBlank() },
+    spaceId = spaceId,
+)
+
+/**
+ * Read every page of a cursor-paged list, in order.
+ *
+ * Stops when the server sends no cursor, repeats one (a server that cannot advance would
+ * otherwise loop forever), or [maxPages] is reached.
+ */
+suspend fun <T> collectAllPages(
+    maxPages: Int = 25,
+    fetch: suspend (cursor: String?) -> Pair<List<T>, String?>,
+): List<T> {
+    val all = mutableListOf<T>()
+    val seen = mutableSetOf<String>()
+    var cursor: String? = null
+    repeat(maxPages) {
+        val (items, next) = fetch(cursor)
+        all += items
+        if (next == null || !seen.add(next)) return all
+        cursor = next
+    }
+    return all
+}
 
 fun openQuestionState(loop: OpenLoop, now: Instant = Instant.now()): OpenQuestionState {
     if (!loop.proposedAnswer.isNullOrBlank()) return OpenQuestionState.PROPOSED
@@ -379,6 +422,125 @@ fun PendingCommand.decidedOpenLoopId(): String? {
             ?.get("open_loop_id")
             ?.let { (it as? JsonPrimitive)?.content }
     }.getOrNull()
+}
+
+// --- Mission commands, queued ---------------------------------------------------------------
+
+/**
+ * `mission.create`: the direct route's body without its envelope fields (the command id and the
+ * space travel in the envelope). With [startAfterCreate] the new mission is moved to active as
+ * soon as the server has given it an id.
+ */
+fun missionCreateCommand(
+    spaceId: String,
+    title: String,
+    objective: String,
+    definitionOfDone: String?,
+    startAfterCreate: Boolean,
+): PendingCommand = PendingCommand.of(
+    spaceId = spaceId,
+    commandType = "mission.create",
+    payload = buildJsonObject {
+        put("title", title.trim())
+        put("objective", objective.trim())
+        definitionOfDone?.trim()?.takeIf { it.isNotEmpty() }?.let { put("definition_of_done", it) }
+    },
+    followUpState = if (startAfterCreate) MissionStates.ACTIVE else null,
+)
+
+/** `mission.transition`: the mission id is in the payload, the revision seen in the envelope. */
+fun missionTransitionCommand(
+    spaceId: String,
+    missionId: String,
+    toState: String,
+    reason: String?,
+    expectedVersion: Int?,
+): PendingCommand = PendingCommand.of(
+    spaceId = spaceId,
+    commandType = "mission.transition",
+    payload = buildJsonObject {
+        put("mission_id", missionId)
+        put("to_state", toState)
+        reason?.trim()?.takeIf { it.isNotEmpty() }?.let { put("reason", it) }
+    },
+    expectedVersion = expectedVersion,
+)
+
+private fun PendingCommand.payloadObject(): JsonObject? =
+    runCatching { kotlinx.serialization.json.Json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+
+private fun JsonObject.string(name: String): String? = (this[name] as? JsonPrimitive)?.content
+
+private fun PendingCommand.isWaiting() = state == PendingCommand.STATE_PENDING
+
+/** A mission created on this phone that the server has not yet confirmed. */
+data class PendingMission(
+    val clientCommandId: String,
+    val spaceId: String,
+    val title: String,
+    val objective: String,
+    /** The state it will be in once sent (a draft, or active when "start now" was chosen). */
+    val willBe: String,
+    val issuedAtEpochMs: Long,
+)
+
+/** The queued creations still waiting to be sent, oldest first. */
+fun pendingMissions(commands: List<PendingCommand>): List<PendingMission> =
+    commands.filter { it.commandType == "mission.create" && it.isWaiting() }
+        .sortedBy { it.issuedAtEpochMs }
+        .mapNotNull { command ->
+            val p = command.payloadObject() ?: return@mapNotNull null
+            PendingMission(
+                clientCommandId = command.clientCommandId,
+                spaceId = command.spaceId,
+                title = p.string("title").orEmpty(),
+                objective = p.string("objective").orEmpty(),
+                willBe = command.followUpState ?: MissionStates.DRAFT,
+                issuedAtEpochMs = command.issuedAtEpochMs,
+            )
+        }
+
+/** Mission id → the state a queued, unsent move will put it in (the latest wins). */
+fun pendingMissionMoves(commands: List<PendingCommand>): Map<String, String> {
+    val moves = linkedMapOf<String, String>()
+    commands.filter { it.commandType == "mission.transition" && it.isWaiting() }
+        .sortedBy { it.issuedAtEpochMs }
+        .forEach { command ->
+            val p = command.payloadObject() ?: return@forEach
+            val id = p.string("mission_id") ?: return@forEach
+            val to = p.string("to_state") ?: return@forEach
+            moves[id] = to
+        }
+    return moves
+}
+
+/**
+ * After `mission.create` is accepted for a "create and start", the move to [PendingCommand.followUpState]
+ * (null when there is nothing to do or the server did not name the mission).
+ */
+fun missionStartFollowUp(command: PendingCommand, result: BatchedCommandResult): PendingCommand? {
+    val to = command.followUpState ?: return null
+    if (command.commandType != "mission.create") return null
+    val body = result.result as? JsonObject ?: return null
+    val id = body.string("missionId") ?: body.string("mission_id") ?: return null
+    return missionTransitionCommand(command.spaceId, id, to, reason = null, expectedVersion = null)
+}
+
+/**
+ * Why a command was refused, in words a person can act on. For a mission move or creation, a
+ * 409 is "someone changed it first" and a 403 is the person-only rule of ADR 0023.
+ */
+fun refusalReason(commandType: String, problem: ProblemDetails?): String {
+    val detail = problem?.detail?.takeIf { it.isNotBlank() } ?: problem?.title
+    if (commandType.startsWith("mission.")) {
+        when (problem?.status) {
+            409 -> return "The mission changed somewhere else in the meantime. Showing the latest; try again."
+            403 -> return "The brain did not accept this phone as a person for that." +
+                (detail?.let { " $it" } ?: "")
+            404 -> return "That mission is gone, or not in a space this phone can see."
+        }
+    }
+    return detail ?: "The server refused this."
 }
 
 // --- The timeline, in words -----------------------------------------------------------------

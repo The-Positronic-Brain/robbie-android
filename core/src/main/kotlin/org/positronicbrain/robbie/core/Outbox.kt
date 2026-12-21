@@ -122,7 +122,7 @@ interface OutboxDao {
         CachedMission::class,
         CachedNotification::class,
     ],
-    version = 4,
+    version = 5,
     exportSchema = false,
 )
 abstract class OutboxDatabase : RoomDatabase() {
@@ -226,6 +226,18 @@ abstract class OutboxDatabase : RoomDatabase() {
                     )
                     """.trimIndent(),
                 )
+            }
+        }
+
+        /**
+         * Adds the two optional columns a queued mission command needs: the revision the person
+         * saw (`expected_version`) and the state to move to once a created mission has an id.
+         * Both are nullable, so every queued row keeps meaning exactly what it did.
+         */
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `expectedVersion` INTEGER")
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `followUpState` TEXT")
             }
         }
     }

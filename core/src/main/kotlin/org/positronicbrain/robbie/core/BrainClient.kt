@@ -255,8 +255,45 @@ class BrainClient(
         )
 
     /**
-     * Create a mission. Online only: the server's offline command batch does not take
-     * `mission.create`, so there is no queue to put it in. The command id makes a retry safe.
+     * One page of questions, with or without a mission (`GET /v1/open-loops`). Newest first;
+     * pass the previous page's `next_cursor` to continue.
+     */
+    suspend fun openLoops(
+        spaceIds: List<String>,
+        status: String = "open",
+        cursor: String? = null,
+        limit: Int = 200,
+    ): OpenLoopList = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "open-loops",
+                        query = buildMap {
+                            put("space_ids", spaceIds.joinToString(","))
+                            put("status", status)
+                            put("limit", limit.coerceIn(1, 200).toString())
+                            cursor?.let { put("cursor", it) }
+                        },
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        OpenLoopList.serializer(),
+    )
+
+    /** Every open question in [spaceIds], following `next_cursor` to the end. */
+    suspend fun allOpenLoops(spaceIds: List<String>): List<OpenLoopListItem> =
+        collectAllPages { cursor ->
+            val page = openLoops(spaceIds, cursor = cursor)
+            page.items to page.nextCursor
+        }
+
+    /**
+     * Create a mission directly. The phone queues `mission.create` through the command batch
+     * instead; this is kept for callers that need the synchronous answer.
      */
     suspend fun createMission(body: CreateMissionBody): CreateMissionResult {
         val payload = json.encodeToString(CreateMissionBody.serializer(), body)
@@ -273,8 +310,8 @@ class BrainClient(
     }
 
     /**
-     * Move a mission (ADR 0023): a person may close or reopen one; an agent gets 403. Online
-     * only, for the same reason as [createMission].
+     * Move a mission (ADR 0023): a person may close or reopen one; an agent gets 403. The
+     * phone queues `mission.transition` through the command batch instead.
      */
     suspend fun transitionMission(missionId: String, body: TransitionMissionBody): TransitionMissionResult {
         val payload = json.encodeToString(TransitionMissionBody.serializer(), body)

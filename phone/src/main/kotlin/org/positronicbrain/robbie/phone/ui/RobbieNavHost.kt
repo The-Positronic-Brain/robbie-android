@@ -13,6 +13,8 @@ import androidx.navigation.navArgument
 import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.decidedOpenLoopId
+import org.positronicbrain.robbie.core.pendingMissionMoves
+import org.positronicbrain.robbie.core.pendingMissions
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 
 /**
@@ -67,6 +69,9 @@ fun RobbieNavHost(
         .filter { it.state != PendingCommand.STATE_REFUSED && it.state != PendingCommand.STATE_SENT }
         .mapNotNull { it.decidedOpenLoopId() }
         .toSet()
+    // Missions created or moved on this phone and not yet confirmed by the brain.
+    val pendingNew = pendingMissions(state.queuedCommands)
+    val pendingMoves = pendingMissionMoves(state.queuedCommands)
 
     NavHost(navController = navController, startDestination = Routes.NOTES) {
         composable(Routes.NOTES) {
@@ -237,7 +242,10 @@ fun RobbieNavHost(
 
         composable(Routes.MISSIONS) {
             MissionsScreen(
-                missions = state.allMissions,
+                // Offline and never loaded: the open missions this phone remembers, not nothing.
+                missions = state.allMissions ?: state.missions.takeIf { it.isNotEmpty() },
+                pending = pendingNew,
+                moves = pendingMoves,
                 loading = state.loadingMissions,
                 error = state.error,
                 message = state.message,
@@ -252,16 +260,14 @@ fun RobbieNavHost(
 
         composable(Routes.NEW_MISSION) { entry ->
             NewMissionScreen(
-                saving = state.savingMission,
                 error = state.error,
                 onBack = { navController.popBackStack() },
                 onCreate = { title, objective, doneWhen, start ->
-                    model.createMission(title, objective, doneWhen, start) { id ->
-                        // Replace the form with the new mission, only if the form is still showing.
+                    model.createMission(title, objective, doneWhen, start) {
+                        // The mission is queued, with no id yet: back to the list, where it
+                        // shows as waiting to send. Only if the form is still showing.
                         if (navController.currentBackStackEntry?.id == entry.id) {
-                            navController.navigate(Routes.mission(id)) {
-                                popUpTo(Routes.NEW_MISSION) { inclusive = true }
-                            }
+                            navController.popBackStack()
                         }
                     }
                 },
@@ -279,10 +285,10 @@ fun RobbieNavHost(
                 snapshot = state.mission,
                 timeline = state.missionTimeline,
                 loading = state.loadingMission,
-                saving = state.savingMission,
                 error = state.error,
                 message = state.message,
                 queuedLoops = queuedLoops,
+                queuedMove = pendingMoves[missionId],
                 onBack = { navController.popBackStack() },
                 onRefresh = { model.openMission(missionId) },
                 onMove = { to, reason -> model.moveMission(missionId, to, reason) },

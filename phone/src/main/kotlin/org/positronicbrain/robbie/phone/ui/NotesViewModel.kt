@@ -21,20 +21,18 @@ import org.positronicbrain.robbie.core.SearchHit
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
 import org.positronicbrain.robbie.core.BrainError
-import org.positronicbrain.robbie.core.CreateMissionBody
 import org.positronicbrain.robbie.core.MissionListItem
 import org.positronicbrain.robbie.core.MissionSnapshot
-import org.positronicbrain.robbie.core.MissionStates
 import org.positronicbrain.robbie.core.OpenQuestion
 import org.positronicbrain.robbie.core.TimelineEntry
-import org.positronicbrain.robbie.core.TransitionMissionBody
+import org.positronicbrain.robbie.core.missionCreateCommand
+import org.positronicbrain.robbie.core.missionTransitionCommand
+import org.positronicbrain.robbie.core.toOpenQuestion
 import org.positronicbrain.robbie.core.isTerminalMissionState
 import org.positronicbrain.robbie.core.missionStateName
 import org.positronicbrain.robbie.core.openLoopAnswerCommand
 import org.positronicbrain.robbie.core.openLoopDismissCommand
 import org.positronicbrain.robbie.core.orderOpenQuestions
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
 import org.positronicbrain.robbie.core.Notification
 import org.positronicbrain.robbie.core.OutboxDao
 import org.positronicbrain.robbie.core.OutboxNote
@@ -117,11 +115,11 @@ data class NotesState(
     val mission: MissionSnapshot? = null,
     val missionTimeline: List<TimelineEntry> = emptyList(),
     val loadingMission: Boolean = false,
-    /** A mission write in flight (create or move), so its button cannot be pressed twice. */
-    val savingMission: Boolean = false,
     /** Open questions across open missions, ordered for answering. Null until first read. */
     val openQuestions: List<OpenQuestion>? = null,
     val loadingQuestions: Boolean = false,
+    /** Every open question, loose or on a mission. Null until read; the home's "needs you". */
+    val openQuestionCount: Int? = null,
     /** A short confirmation to show once, then dismiss. */
     val message: String? = null,
     val savingTranscript: Boolean = false,
@@ -301,6 +299,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 // and a count that stays unknown is shown as unknown rather than as zero.
                 runCatching { client.reviewQueue(spaces).items }.onSuccess { queue ->
                     if (started == pairing) _state.value = _state.value.copy(review = queue)
+                }
+                runCatching { client.allOpenLoops(spaces) }.onSuccess { loops ->
+                    if (started == pairing) {
+                        _state.value = _state.value.copy(
+                            openQuestions = orderOpenQuestions(loops.map { it.toOpenQuestion() }),
+                            openQuestionCount = loops.size,
+                        )
+                    }
                 }
                 if (userInitiated) sendWhatIsWaiting(started)
             } catch (error: Exception) {
@@ -945,10 +951,17 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         command: PendingCommand,
         sent: String,
         reload: (keepError: Boolean) -> Unit = { keepError -> loadReview(keepError) },
+    ) = sendQueued(command, sent, reload, alreadyQueued = false)
+
+    private fun sendQueued(
+        command: PendingCommand,
+        sent: String,
+        reload: (keepError: Boolean) -> Unit,
+        alreadyQueued: Boolean,
     ) {
         val started = pairing
         viewModelScope.launch {
-            commands.insert(command)
+            if (!alreadyQueued) commands.insert(command)
             val result = app.commands.drain()
             if (started != pairing) return@launch
             if (result.deferred > 0) UploadWorker.enqueue(app)
@@ -983,7 +996,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     }
 
     /** Every mission, closed ones too, for the missions screen. The home keeps the open ones. */
-    fun loadMissions() {
+    fun loadMissions(keepError: Boolean = false) {
         val started = pairing
         val client = app.client() ?: return
         viewModelScope.launch {
@@ -1000,7 +1013,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     allMissions = all,
                     missions = open,
                     loadingMissions = false,
-                    error = null,
+                    error = if (keepError) _state.value.error else null,
                 )
             } catch (error: Exception) {
                 if (started != pairing) return@launch
@@ -1041,99 +1054,64 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     }
 
     /**
-     * Create a mission, and start it when [start] is set (a new one is a draft). Online only:
-     * the server's offline batch does not take mission commands. [onCreated] gets the new id.
+     * Create a mission, and start it when [start] is set (a new one is a draft).
+     *
+     * Queued like every other decision (`mission.create` in the command batch), so it works with
+     * no signal: the form closes at once, the mission shows in the list as waiting to send, and
+     * it becomes a real one when the queue drains. "Start now" is written as a second command
+     * as soon as the server has named the mission.
      */
     fun createMission(
         title: String,
         objective: String,
         definitionOfDone: String,
         start: Boolean,
-        onCreated: (String) -> Unit,
+        onQueued: () -> Unit,
     ) {
-        val started = pairing
-        val client = app.client() ?: return
         val spaceId = _state.value.spaceId
         if (spaceId == null) {
             _state.value = _state.value.copy(error = "No space to put it in. Pair this phone first.")
             return
         }
+        val command = missionCreateCommand(spaceId, title, objective, definitionOfDone, start)
+        _state.value = _state.value.copy(error = null)
+        // The row is written before anything else happens, so the list can show it at once.
         viewModelScope.launch {
-            if (started != pairing) return@launch
-            _state.value = _state.value.copy(savingMission = true, error = null)
-            try {
-                val created = client.createMission(
-                    CreateMissionBody(
-                        clientCommandId = UUID.randomUUID().toString(),
-                        spaceId = spaceId,
-                        title = title.trim(),
-                        objective = objective.trim(),
-                        definitionOfDone = definitionOfDone.trim().ifEmpty { null },
-                    ),
-                )
-                // Starting is a second command: if it fails the mission still exists, as a draft.
-                val startProblem = if (start && created.state == MissionStates.DRAFT) {
-                    runCatching {
-                        client.transitionMission(
-                            created.missionId,
-                            TransitionMissionBody(UUID.randomUUID().toString(), MissionStates.ACTIVE),
-                        )
-                    }.exceptionOrNull()
-                } else {
-                    null
-                }
-                if (started != pairing) return@launch
-                _state.value = _state.value.copy(
-                    savingMission = false,
-                    message = if (startProblem == null) "Mission created." else null,
-                    error = startProblem?.let { "Created as a draft. ${missionProblem(it as Exception)}" },
-                )
-                loadMissions()
-                onCreated(created.missionId)
-            } catch (error: Exception) {
-                if (started != pairing) return@launch
-                _state.value = _state.value.copy(savingMission = false, error = missionProblem(error))
-            }
-        }
-    }
-
-    /** Move a mission. Closing and reopening are a person's decision, which this phone makes. */
-    fun moveMission(missionId: String, toState: String, reason: String?) {
-        val started = pairing
-        val client = app.client() ?: return
-        val revision = _state.value.mission?.takeIf { it.mission.id == missionId }?.revision
-        viewModelScope.launch {
-            if (started != pairing) return@launch
-            _state.value = _state.value.copy(savingMission = true, error = null)
-            try {
-                client.transitionMission(
-                    missionId,
-                    TransitionMissionBody(
-                        clientCommandId = UUID.randomUUID().toString(),
-                        toState = toState,
-                        reason = reason?.trim()?.ifEmpty { null },
-                        expectedVersion = revision,
-                    ),
-                )
-                if (started != pairing) return@launch
-                _state.value = _state.value.copy(
-                    savingMission = false,
-                    message = "Moved to ${missionStateName(toState).lowercase()}.",
-                )
-                openMission(missionId)
-                loadMissions()
-            } catch (error: Exception) {
-                if (started != pairing) return@launch
-                _state.value = _state.value.copy(savingMission = false, error = missionProblem(error))
-                // A conflict means the screen is out of date: show the latest, keep the message.
-                if (error is BrainError && error.status == 409) openMission(missionId, keepError = true)
-            }
+            commands.insert(command)
+            onQueued()
+            sendQueued(
+                command,
+                sent = "Mission created.",
+                reload = { keepError -> loadMissions(keepError) },
+                alreadyQueued = true,
+            )
         }
     }
 
     /**
-     * Open questions across open missions. There is no list endpoint for them yet, so this reads
-     * the snapshot of each open mission that has any (or whose count is unknown), in parallel.
+     * Move a mission. Closing and reopening are a person's decision, which this phone makes.
+     * Queued with the revision the person saw; a conflict comes back per item and the mission
+     * is read again.
+     */
+    fun moveMission(missionId: String, toState: String, reason: String?) {
+        val snapshot = _state.value.mission?.takeIf { it.mission.id == missionId }
+        val spaceId = snapshot?.mission?.spaceId ?: _state.value.spaceId
+        if (spaceId == null) {
+            _state.value = _state.value.copy(error = "No space to put it in. Pair this phone first.")
+            return
+        }
+        decide(
+            missionTransitionCommand(spaceId, missionId, toState, reason, snapshot?.revision),
+            sent = "Moved to ${missionStateName(toState).lowercase()}.",
+            reload = { keepError ->
+                openMission(missionId, keepError)
+                loadMissions(keepError)
+            },
+        )
+    }
+
+    /**
+     * Every open question, with or without a mission, all pages read (`GET /v1/open-loops`).
      */
     fun loadOpenQuestions(keepError: Boolean = false) {
         val started = pairing
@@ -1143,18 +1121,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             _state.value = _state.value.copy(loadingQuestions = true)
             try {
                 val spaces = client.me().spaces.map { it.id }
-                val missions = if (spaces.isEmpty()) emptyList() else client.listMissions(spaces).items
-                val withLoops = missions.filter { (it.openLoopCount ?: 1) > 0 }
-                val snapshots = withLoops.map { m ->
-                    async { runCatching { client.mission(m.id, spaces) }.getOrNull() }
-                }.awaitAll().filterNotNull()
-                val questions = snapshots.flatMap { snap ->
-                    snap.openLoops.map { OpenQuestion(it, snap.mission.id, snap.mission.title, snap.mission.spaceId) }
-                }
+                val loops = if (spaces.isEmpty()) emptyList() else client.allOpenLoops(spaces)
                 if (started != pairing) return@launch
                 _state.value = _state.value.copy(
-                    openQuestions = orderOpenQuestions(questions),
-                    missions = missions,
+                    openQuestions = orderOpenQuestions(loops.map { it.toOpenQuestion() }),
+                    openQuestionCount = loops.size,
                     loadingQuestions = false,
                     error = if (keepError) _state.value.error else null,
                 )
@@ -1165,9 +1136,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         }
     }
 
-    private fun reloadAfterAnswer(missionId: String): (Boolean) -> Unit = { keepError ->
+    private fun reloadAfterAnswer(missionId: String?): (Boolean) -> Unit = { keepError ->
         loadOpenQuestions(keepError)
-        if (_state.value.mission?.mission?.id == missionId) openMission(missionId, keepError)
+        if (missionId != null && _state.value.mission?.mission?.id == missionId) openMission(missionId, keepError)
     }
 
     /** Answer an open question. A person's answer closes it. Queued, so it survives a tunnel. */

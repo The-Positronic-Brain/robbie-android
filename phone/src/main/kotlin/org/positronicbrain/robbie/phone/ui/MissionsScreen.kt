@@ -85,6 +85,7 @@ import org.positronicbrain.robbie.core.MissionStates
 import org.positronicbrain.robbie.core.NodeShape
 import org.positronicbrain.robbie.core.OpenQuestion
 import org.positronicbrain.robbie.core.OpenQuestionState
+import org.positronicbrain.robbie.core.PendingMission
 import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.core.TimelineEntry
 import org.positronicbrain.robbie.core.describeTimeline
@@ -129,6 +130,10 @@ private fun ShowMessages(message: String?, snackbar: SnackbarHostState, onDismis
 @Composable
 fun MissionsScreen(
     missions: List<MissionListItem>?,
+    /** Created on this phone, not yet confirmed by the brain. */
+    pending: List<PendingMission>,
+    /** Mission id → the state a queued, unsent move will put it in. */
+    moves: Map<String, String>,
     loading: Boolean,
     error: String?,
     message: String?,
@@ -171,7 +176,7 @@ fun MissionsScreen(
                 }
                 when {
                     missions == null && loading -> item(key = "loading") { MissionsLoading() }
-                    missions == null -> item(key = "unknown") {
+                    missions == null && pending.isEmpty() -> item(key = "unknown") {
                         KindEmptyState(
                             NodeShape.DIAMOND, graphColors.mission, R.drawable.ic_lucide_flag,
                             title = "Missions are not loaded",
@@ -179,7 +184,7 @@ fun MissionsScreen(
                             action = "Try again", onAction = onRefresh,
                         )
                     }
-                    missions.isEmpty() -> item(key = "empty") {
+                    missions != null && missions.isEmpty() && pending.isEmpty() -> item(key = "empty") {
                         KindEmptyState(
                             NodeShape.DIAMOND, graphColors.mission, R.drawable.ic_lucide_flag,
                             title = "No missions yet",
@@ -190,10 +195,20 @@ fun MissionsScreen(
                         )
                     }
                     else -> {
-                        item(key = "summary") {
-                            MissionsSummary(missions, onOpenQuestions)
+                        val known = missions.orEmpty()
+                        if (pending.isNotEmpty()) {
+                            item(key = "h-pending") {
+                                ListHeading("Waiting to send", trailing = "${pending.size}")
+                            }
+                            items(pending, key = { "p-${it.clientCommandId}" }) { PendingMissionCard(it) }
                         }
-                        groupMissions(missions).forEach { group ->
+                        if (missions == null) item(key = "stale") {
+                            QuietLine("The rest could not be loaded. Pull down to try again.")
+                        }
+                        if (known.isNotEmpty()) item(key = "summary") {
+                            MissionsSummary(known, onOpenQuestions)
+                        }
+                        groupMissions(known).forEach { group ->
                             item(key = "h-${group.kind}") {
                                 ListHeading(
                                     group.kind.title,
@@ -206,7 +221,7 @@ fun MissionsScreen(
                                 )
                             }
                             items(group.missions, key = { it.id }) { mission ->
-                                MissionCard(mission, onClick = { onOpen(mission.id) })
+                                MissionCard(mission, moves[mission.id], onClick = { onOpen(mission.id) })
                             }
                         }
                     }
@@ -273,7 +288,7 @@ private fun StatTile(value: String, label: String, color: Color, icon: Int, onCl
 }
 
 @Composable
-private fun MissionCard(mission: MissionListItem, onClick: () -> Unit) {
+private fun MissionCard(mission: MissionListItem, movingTo: String?, onClick: () -> Unit) {
     val g = graphColors
     val closed = mission.state == MissionStates.DONE || mission.state == MissionStates.ABANDONED
     Surface(
@@ -334,6 +349,46 @@ private fun MissionCard(mission: MissionListItem, onClick: () -> Unit) {
                         Pill(if (it == 1) "1 claim in doubt" else "$it claims in doubt", g.doubt)
                     }
                     mission.dueAt?.let { Pill(dueLabel(it)) }
+                    // A move made here and not yet confirmed: said, not guessed at.
+                    movingTo?.let { Pill("Moving to ${missionStateName(it).lowercase()} · waiting to send", MaterialTheme.colorScheme.primary) }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * A mission made on this phone that the brain has not confirmed. It has no id yet, so it cannot
+ * be opened; the dashed diamond and the pill say it is still on its way.
+ */
+@Composable
+private fun PendingMissionCard(mission: PendingMission) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp)
+            .semantics(mergeDescendants = true) { stateDescription = "Waiting to send" },
+    ) {
+        Row(Modifier.padding(start = 10.dp, end = 16.dp, top = 12.dp, bottom = 12.dp)) {
+            MissionGlyph(MissionStates.DRAFT, Modifier.size(48.dp))
+            Spacer(Modifier.width(10.dp))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(mission.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (mission.objective.isNotBlank()) {
+                    Text(
+                        mission.objective,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    Pill("Waiting to send", MaterialTheme.colorScheme.primary)
+                    Pill(if (mission.willBe == MissionStates.ACTIVE) "Will start" else "Draft")
                 }
             }
         }
@@ -370,7 +425,6 @@ private fun MissionsLoading() {
 
 @Composable
 fun NewMissionScreen(
-    saving: Boolean,
     error: String?,
     onBack: () -> Unit,
     onCreate: (title: String, objective: String, doneWhen: String, start: Boolean) -> Unit,
@@ -398,17 +452,12 @@ fun NewMissionScreen(
                             tried = true
                             if (problem == null) onCreate(title, objective, doneWhen, start)
                         },
-                        enabled = !saving,
                         colors = ButtonDefaults.buttonColors(containerColor = buttonColor, contentColor = onButton),
                         modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
                     ) {
-                        if (saving) {
-                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = onButton)
-                        } else {
-                            Icon(painterResource(R.drawable.ic_lucide_flag), contentDescription = null, modifier = Modifier.size(20.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (start) "Create and start" else "Save as draft", fontWeight = FontWeight.SemiBold)
-                        }
+                        Icon(painterResource(R.drawable.ic_lucide_flag), contentDescription = null, modifier = Modifier.size(20.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(if (start) "Create and start" else "Save as draft", fontWeight = FontWeight.SemiBold)
                     }
                 }
             }
@@ -492,10 +541,11 @@ fun MissionScreen(
     snapshot: MissionSnapshot?,
     timeline: List<TimelineEntry>,
     loading: Boolean,
-    saving: Boolean,
     error: String?,
     message: String?,
     queuedLoops: Set<String>,
+    /** The state a move made on this phone will put the mission in, until the brain confirms it. */
+    queuedMove: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onMove: (toState: String, reason: String?) -> Unit,
@@ -545,8 +595,22 @@ fun MissionScreen(
                 }
                 val m = shown.mission
                 item(key = "hero") { MissionHero(shown) }
+                if (queuedMove != null) item(key = "moving") {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(horizontal = 20.dp, vertical = 8.dp),
+                    ) {
+                        Icon(painterResource(R.drawable.ic_lucide_cloud_upload), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            "Moving to ${missionStateName(queuedMove).lowercase()} is waiting to send.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
                 item(key = "actions") {
-                    MissionActions(m.state, saving) { action ->
+                    MissionActions(m.state, queuedMove != null) { action ->
                         if (action.needsReason || action.closes) confirming = action else onMove(action.toState, null)
                     }
                 }
@@ -913,7 +977,7 @@ fun OpenQuestionsScreen(
                         KindEmptyState(
                             NodeShape.CIRCLE, graphColors.evidence, R.drawable.ic_lucide_check,
                             title = "No open questions",
-                            detail = "When a mission is waiting on an answer, a risk or a follow-up, it shows up here.",
+                            detail = "When something is waiting on an answer, a risk or a follow-up, it shows up here, with or without a mission.",
                             outline = Outline.SOLID,
                         )
                     }
@@ -935,7 +999,7 @@ fun OpenQuestionsScreen(
                                 queued = q.loop.id in queuedLoops,
                                 onAnswer = { onAnswer(q, it) },
                                 onDismissProposal = { onDismissProposal(q) },
-                                onOpenMission = { onOpenMission(q.missionId) },
+                                onOpenMission = q.missionId?.let { id -> { onOpenMission(id) } },
                             )
                         }
                     }
@@ -976,7 +1040,8 @@ fun QuestionCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (showMission) {
+            val missionTitle = question.missionTitle
+            if (showMission && question.missionId != null && missionTitle != null) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
@@ -992,7 +1057,7 @@ fun QuestionCard(
                     MissionGlyph(MissionStates.ACTIVE, Modifier.size(22.dp))
                     Spacer(Modifier.width(6.dp))
                     Text(
-                        question.missionTitle,
+                        missionTitle,
                         style = MaterialTheme.typography.labelLarge,
                         color = g.missionText,
                         maxLines = 1,

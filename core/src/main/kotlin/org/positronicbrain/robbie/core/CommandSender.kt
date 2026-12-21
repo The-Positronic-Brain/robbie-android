@@ -24,9 +24,32 @@ class CommandSender(
     private val clientFor: () -> CommandApi?,
 ) {
 
-    data class Result(val sent: Int = 0, val refused: Int = 0, val deferred: Int = 0)
+    data class Result(
+        val sent: Int = 0,
+        val refused: Int = 0,
+        val deferred: Int = 0,
+        /** Follow-up commands written during this round, not yet sent. */
+        val followUps: Int = 0,
+    )
 
+    /**
+     * Send what is queued. A created mission's "start it" move can only be written once the
+     * server has named the mission, so after a round that wrote one the queue is read once more.
+     */
     suspend fun drain(): Result {
+        var total = drainOnce()
+        if (total.followUps > 0) {
+            val next = drainOnce()
+            total = Result(
+                sent = total.sent + next.sent,
+                refused = total.refused + next.refused,
+                deferred = total.deferred + next.deferred,
+            )
+        }
+        return total
+    }
+
+    private suspend fun drainOnce(): Result {
         // The queue first, the credential second. This runs on every upload attempt and every
         // app launch, and most of those have nothing to send — building a client reads the
         // encrypted preferences, which is keystore work to do nothing with.
@@ -67,6 +90,7 @@ class CommandSender(
                 // Re-parsed rather than re-serialized from a model: the stored text is what the
                 // hash was taken over, and re-encoding it could reorder a key and invalidate it.
                 payload = Json.parseToJsonElement(command.payload),
+                expectedVersion = command.expectedVersion,
             )
         }
 
@@ -87,6 +111,7 @@ class CommandSender(
         var sent = 0
         var refused = 0
         var deferred = 0
+        var followUps = 0
         val byId = response.results.associateBy { it.clientCommandId }
 
         for (command in queued) {
@@ -101,6 +126,11 @@ class CommandSender(
                     result.status != "rejected" -> {
                         sent += 1
                         dao.markSent(command.clientCommandId)
+                        val next = missionStartFollowUp(command, result)
+                        if (next != null) {
+                            dao.insert(next)
+                            followUps += 1
+                        }
                     }
                     result.retryable -> {
                         deferred += 1
@@ -113,16 +143,14 @@ class CommandSender(
                         refused += 1
                         dao.markRefused(
                             command.clientCommandId,
-                            result.problem?.detail
-                                ?: result.problem?.title
-                                ?: "The server refused this.",
+                            refusalReason(command.commandType, result.problem),
                         )
                     }
                 }
             }
         }
 
-        return Result(sent = sent, refused = refused, deferred = deferred)
+        return Result(sent = sent, refused = refused, deferred = deferred, followUps = followUps)
     }
 
     private fun PendingCommand.id() = clientCommandId

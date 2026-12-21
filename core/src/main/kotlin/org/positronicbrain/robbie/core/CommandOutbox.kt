@@ -48,6 +48,14 @@ data class PendingCommand(
     val lastError: String? = null,
     /** Something a person should see: what the server said when it refused. */
     val refusedReason: String? = null,
+    /** The revision of the thing this acts on that the person saw (`expected_version`). */
+    val expectedVersion: Int? = null,
+    /**
+     * For `mission.create`: the state to move the new mission to once the server has given it an
+     * id. A queued create has no id to name, so "create and start" is two commands the phone
+     * writes one after the other.
+     */
+    val followUpState: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -67,6 +75,8 @@ data class PendingCommand(
             commandType: String,
             payload: JsonElement,
             issuedAtEpochMs: Long = System.currentTimeMillis(),
+            expectedVersion: Int? = null,
+            followUpState: String? = null,
         ): PendingCommand = PendingCommand(
             clientCommandId = UUID.randomUUID().toString(),
             spaceId = spaceId,
@@ -74,6 +84,8 @@ data class PendingCommand(
             payload = Json.encodeToString(JsonElement.serializer(), payload),
             payloadHash = hashPayload(payload),
             issuedAtEpochMs = issuedAtEpochMs,
+            expectedVersion = expectedVersion,
+            followUpState = followUpState,
         )
     }
 }

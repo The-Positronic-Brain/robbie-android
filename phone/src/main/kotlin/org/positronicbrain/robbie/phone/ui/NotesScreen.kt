@@ -163,7 +163,7 @@ fun NotesScreen(
 
     val summary = remember(
         state.notes, state.queued, state.queuedCommands, state.review, state.unreadCount,
-        state.missions,
+        state.missions, state.openQuestionCount,
     ) {
         homeSummary(
             notes = state.notes,
@@ -172,6 +172,7 @@ fun NotesScreen(
             review = state.review,
             unread = state.unreadCount,
             missions = state.missions,
+            openQuestionCount = state.openQuestionCount,
         )
     }
 
@@ -1136,6 +1137,10 @@ private fun describeCommand(commandType: String): String = when (commandType) {
     "claim.accept" -> "A claim you accepted"
     "claim.retract" -> "A claim you withdrew"
     "capture.create" -> "A note you wrote"
+    "mission.create" -> "A mission you created"
+    "mission.transition" -> "A mission you moved"
+    "open_loop.answer" -> "An answer you gave"
+    "open_loop.dismiss_answer" -> "A suggestion you dismissed"
     else -> commandType
 }
 
