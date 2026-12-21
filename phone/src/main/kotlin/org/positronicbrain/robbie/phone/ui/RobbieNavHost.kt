@@ -15,6 +15,7 @@ import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.decidedOpenLoopId
 import org.positronicbrain.robbie.core.pendingMissionMoves
 import org.positronicbrain.robbie.core.pendingMissions
+import org.positronicbrain.robbie.core.refusedMissions
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 
 /**
@@ -245,6 +246,8 @@ fun RobbieNavHost(
                 // Offline and never loaded: the open missions this phone remembers, not nothing.
                 missions = state.allMissions ?: state.missions.takeIf { it.isNotEmpty() },
                 pending = pendingNew,
+                refused = refusedMissions(state.queuedCommands),
+                onDismissRefused = { model.dismissCommand(it.command) },
                 moves = pendingMoves,
                 loading = state.loadingMissions,
                 error = state.error,

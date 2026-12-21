@@ -500,6 +500,28 @@ fun pendingMissions(commands: List<PendingCommand>): List<PendingMission> =
             )
         }
 
+/** A mission creation the brain did not complete as asked, with the reason the person must read. */
+data class RefusedMission(
+    val command: PendingCommand,
+    val title: String,
+    val reason: String,
+)
+
+/**
+ * Refused `mission.create` rows, newest first. They leave [pendingMissions], so without this the
+ * card would vanish from the mission list and its reason would only be on the home screen.
+ */
+fun refusedMissions(commands: List<PendingCommand>): List<RefusedMission> =
+    commands.filter { it.commandType == "mission.create" && it.state == PendingCommand.STATE_REFUSED }
+        .sortedByDescending { it.issuedAtEpochMs }
+        .map { command ->
+            RefusedMission(
+                command = command,
+                title = command.payloadObject()?.string("title").orEmpty(),
+                reason = command.refusedReason ?: "The brain refused this mission.",
+            )
+        }
+
 /** Mission id → the state a queued, unsent move will put it in (the latest wins). */
 fun pendingMissionMoves(commands: List<PendingCommand>): Map<String, String> {
     val moves = linkedMapOf<String, String>()

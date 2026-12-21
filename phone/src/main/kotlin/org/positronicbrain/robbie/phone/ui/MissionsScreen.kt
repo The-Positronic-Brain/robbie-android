@@ -86,6 +86,7 @@ import org.positronicbrain.robbie.core.NodeShape
 import org.positronicbrain.robbie.core.OpenQuestion
 import org.positronicbrain.robbie.core.OpenQuestionState
 import org.positronicbrain.robbie.core.PendingMission
+import org.positronicbrain.robbie.core.RefusedMission
 import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.core.TimelineEntry
 import org.positronicbrain.robbie.core.describeTimeline
@@ -132,6 +133,9 @@ fun MissionsScreen(
     missions: List<MissionListItem>?,
     /** Created on this phone, not yet confirmed by the brain. */
     pending: List<PendingMission>,
+    /** Creations the brain refused or could not finish, kept until the person dismisses them. */
+    refused: List<RefusedMission>,
+    onDismissRefused: (RefusedMission) -> Unit,
     /** Mission id → the state a queued, unsent move will put it in. */
     moves: Map<String, String>,
     loading: Boolean,
@@ -196,6 +200,14 @@ fun MissionsScreen(
                     }
                     else -> {
                         val known = missions.orEmpty()
+                        if (refused.isNotEmpty()) {
+                            item(key = "h-refused") {
+                                ListHeading("Needs your attention", trailing = "${refused.size}")
+                            }
+                            items(refused, key = { "r-${it.command.clientCommandId}" }) {
+                                RefusedMissionCard(it, onDismiss = { onDismissRefused(it) })
+                            }
+                        }
                         if (pending.isNotEmpty()) {
                             item(key = "h-pending") {
                                 ListHeading("Waiting to send", trailing = "${pending.size}")
@@ -391,6 +403,37 @@ private fun PendingMissionCard(mission: PendingMission) {
                     Pill(if (mission.willBe == MissionStates.ACTIVE) "Will start" else "Draft")
                 }
             }
+        }
+    }
+}
+
+/** A creation that did not go as asked: the reason stays here until the person has read it. */
+@Composable
+private fun RefusedMissionCard(mission: RefusedMission, onDismiss: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.errorContainer,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 5.dp),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                mission.title.ifBlank { "A mission you created" },
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                mission.reason,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onErrorContainer,
+            )
+            androidx.compose.material3.TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp),
+            ) { Text("Got it") }
         }
     }
 }

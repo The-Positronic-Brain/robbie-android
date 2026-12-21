@@ -144,6 +144,16 @@ class OpenLoopsAndMissionCommandsTest {
     }
 
     @Test
+    fun `a refused creation keeps its reason for the mission list and leaves the pending one`() {
+        val create = missionCreateCommand(space, "Lucia's move", "Find a flat", "", true)
+            .copy(state = PendingCommand.STATE_REFUSED, refusedReason = "Created as a draft; start it.")
+        assertTrue(pendingMissions(listOf(create)).isEmpty())
+        val refused = refusedMissions(listOf(create)).single()
+        assertEquals("Lucia's move", refused.title)
+        assertEquals("Created as a draft; start it.", refused.reason)
+    }
+
+    @Test
     fun `a replayed create yields the same start follow-up id`() {
         val create = missionCreateCommand(space, "Halcyon", "Ship it", "", true)
         val result = BatchedCommandResult(
