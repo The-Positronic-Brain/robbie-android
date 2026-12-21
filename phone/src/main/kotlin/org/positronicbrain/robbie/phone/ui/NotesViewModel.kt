@@ -20,7 +20,21 @@ import org.positronicbrain.robbie.core.layoutGraph
 import org.positronicbrain.robbie.core.SearchHit
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
+import org.positronicbrain.robbie.core.BrainError
+import org.positronicbrain.robbie.core.CreateMissionBody
 import org.positronicbrain.robbie.core.MissionListItem
+import org.positronicbrain.robbie.core.MissionSnapshot
+import org.positronicbrain.robbie.core.MissionStates
+import org.positronicbrain.robbie.core.OpenQuestion
+import org.positronicbrain.robbie.core.TimelineEntry
+import org.positronicbrain.robbie.core.TransitionMissionBody
+import org.positronicbrain.robbie.core.isTerminalMissionState
+import org.positronicbrain.robbie.core.missionStateName
+import org.positronicbrain.robbie.core.openLoopAnswerCommand
+import org.positronicbrain.robbie.core.openLoopDismissCommand
+import org.positronicbrain.robbie.core.orderOpenQuestions
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import org.positronicbrain.robbie.core.Notification
 import org.positronicbrain.robbie.core.OutboxDao
 import org.positronicbrain.robbie.core.OutboxNote
@@ -96,6 +110,18 @@ data class NotesState(
      * "not asked yet", and the home screen shows that it is asking rather than "nothing here".
      */
     val settled: Boolean = false,
+    /** Every mission, closed ones included, for the missions screen. Null until first read. */
+    val allMissions: List<MissionListItem>? = null,
+    val loadingMissions: Boolean = false,
+    /** The mission open on the detail screen, and what happened to it. */
+    val mission: MissionSnapshot? = null,
+    val missionTimeline: List<TimelineEntry> = emptyList(),
+    val loadingMission: Boolean = false,
+    /** A mission write in flight (create or move), so its button cannot be pressed twice. */
+    val savingMission: Boolean = false,
+    /** Open questions across open missions, ordered for answering. Null until first read. */
+    val openQuestions: List<OpenQuestion>? = null,
+    val loadingQuestions: Boolean = false,
     /** A short confirmation to show once, then dismiss. */
     val message: String? = null,
     val savingTranscript: Boolean = false,
@@ -942,6 +968,224 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             )
             if (result.sent > 0 || result.refused > 0) reload(true)
         }
+    }
+
+    // --- Missions (§9.5) ----------------------------------------------------------------------
+
+    /** The server's refusal in words a person can act on. 403 is ADR 0023's "a person decides". */
+    private fun missionProblem(error: Exception): String = when {
+        error is BrainError && error.status == 403 ->
+            "The brain did not accept this phone as a person for that. ${error.problem.detail.orEmpty()}".trim()
+        error is BrainError && error.status == 409 ->
+            "The mission changed somewhere else in the meantime. Showing the latest; try again."
+        error is BrainError && error.status == 404 -> "That mission is gone, or not in a space this phone can see."
+        else -> error.message ?: "Could not reach the Brain Server."
+    }
+
+    /** Every mission, closed ones too, for the missions screen. The home keeps the open ones. */
+    fun loadMissions() {
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            if (started != pairing) return@launch
+            _state.value = _state.value.copy(loadingMissions = true)
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val all = if (spaces.isEmpty()) emptyList() else client.allMissions(spaces).items
+                if (started != pairing) return@launch
+                val open = all.filter { !isTerminalMissionState(it.state) }
+                cacheIfCurrent(started) { app.cache.putMissions(open) }
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(
+                    allMissions = all,
+                    missions = open,
+                    loadingMissions = false,
+                    error = null,
+                )
+            } catch (error: Exception) {
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(loadingMissions = false, error = missionProblem(error))
+            }
+        }
+    }
+
+    /** One mission and its history. The history is best-effort: the snapshot is what matters. */
+    fun openMission(missionId: String, keepError: Boolean = false) {
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            if (started != pairing) return@launch
+            val same = _state.value.mission?.mission?.id == missionId
+            _state.value = _state.value.copy(
+                loadingMission = true,
+                mission = if (same) _state.value.mission else null,
+                missionTimeline = if (same) _state.value.missionTimeline else emptyList(),
+                error = if (keepError) _state.value.error else null,
+            )
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val snapshot = client.mission(missionId, spaces)
+                val timeline = runCatching { client.missionTimeline(missionId, spaces).items }
+                    .getOrDefault(emptyList())
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(
+                    mission = snapshot,
+                    missionTimeline = timeline,
+                    loadingMission = false,
+                )
+            } catch (error: Exception) {
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(loadingMission = false, error = missionProblem(error))
+            }
+        }
+    }
+
+    /**
+     * Create a mission, and start it when [start] is set (a new one is a draft). Online only:
+     * the server's offline batch does not take mission commands. [onCreated] gets the new id.
+     */
+    fun createMission(
+        title: String,
+        objective: String,
+        definitionOfDone: String,
+        start: Boolean,
+        onCreated: (String) -> Unit,
+    ) {
+        val started = pairing
+        val client = app.client() ?: return
+        val spaceId = _state.value.spaceId
+        if (spaceId == null) {
+            _state.value = _state.value.copy(error = "No space to put it in. Pair this phone first.")
+            return
+        }
+        viewModelScope.launch {
+            if (started != pairing) return@launch
+            _state.value = _state.value.copy(savingMission = true, error = null)
+            try {
+                val created = client.createMission(
+                    CreateMissionBody(
+                        clientCommandId = UUID.randomUUID().toString(),
+                        spaceId = spaceId,
+                        title = title.trim(),
+                        objective = objective.trim(),
+                        definitionOfDone = definitionOfDone.trim().ifEmpty { null },
+                    ),
+                )
+                // Starting is a second command: if it fails the mission still exists, as a draft.
+                val startProblem = if (start && created.state == MissionStates.DRAFT) {
+                    runCatching {
+                        client.transitionMission(
+                            created.missionId,
+                            TransitionMissionBody(UUID.randomUUID().toString(), MissionStates.ACTIVE),
+                        )
+                    }.exceptionOrNull()
+                } else {
+                    null
+                }
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(
+                    savingMission = false,
+                    message = if (startProblem == null) "Mission created." else null,
+                    error = startProblem?.let { "Created as a draft. ${missionProblem(it as Exception)}" },
+                )
+                loadMissions()
+                onCreated(created.missionId)
+            } catch (error: Exception) {
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(savingMission = false, error = missionProblem(error))
+            }
+        }
+    }
+
+    /** Move a mission. Closing and reopening are a person's decision, which this phone makes. */
+    fun moveMission(missionId: String, toState: String, reason: String?) {
+        val started = pairing
+        val client = app.client() ?: return
+        val revision = _state.value.mission?.takeIf { it.mission.id == missionId }?.revision
+        viewModelScope.launch {
+            if (started != pairing) return@launch
+            _state.value = _state.value.copy(savingMission = true, error = null)
+            try {
+                client.transitionMission(
+                    missionId,
+                    TransitionMissionBody(
+                        clientCommandId = UUID.randomUUID().toString(),
+                        toState = toState,
+                        reason = reason?.trim()?.ifEmpty { null },
+                        expectedVersion = revision,
+                    ),
+                )
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(
+                    savingMission = false,
+                    message = "Moved to ${missionStateName(toState).lowercase()}.",
+                )
+                openMission(missionId)
+                loadMissions()
+            } catch (error: Exception) {
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(savingMission = false, error = missionProblem(error))
+                // A conflict means the screen is out of date: show the latest, keep the message.
+                if (error is BrainError && error.status == 409) openMission(missionId, keepError = true)
+            }
+        }
+    }
+
+    /**
+     * Open questions across open missions. There is no list endpoint for them yet, so this reads
+     * the snapshot of each open mission that has any (or whose count is unknown), in parallel.
+     */
+    fun loadOpenQuestions(keepError: Boolean = false) {
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            if (started != pairing) return@launch
+            _state.value = _state.value.copy(loadingQuestions = true)
+            try {
+                val spaces = client.me().spaces.map { it.id }
+                val missions = if (spaces.isEmpty()) emptyList() else client.listMissions(spaces).items
+                val withLoops = missions.filter { (it.openLoopCount ?: 1) > 0 }
+                val snapshots = withLoops.map { m ->
+                    async { runCatching { client.mission(m.id, spaces) }.getOrNull() }
+                }.awaitAll().filterNotNull()
+                val questions = snapshots.flatMap { snap ->
+                    snap.openLoops.map { OpenQuestion(it, snap.mission.id, snap.mission.title, snap.mission.spaceId) }
+                }
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(
+                    openQuestions = orderOpenQuestions(questions),
+                    missions = missions,
+                    loadingQuestions = false,
+                    error = if (keepError) _state.value.error else null,
+                )
+            } catch (error: Exception) {
+                if (started != pairing) return@launch
+                _state.value = _state.value.copy(loadingQuestions = false, error = missionProblem(error))
+            }
+        }
+    }
+
+    private fun reloadAfterAnswer(missionId: String): (Boolean) -> Unit = { keepError ->
+        loadOpenQuestions(keepError)
+        if (_state.value.mission?.mission?.id == missionId) openMission(missionId, keepError)
+    }
+
+    /** Answer an open question. A person's answer closes it. Queued, so it survives a tunnel. */
+    fun answerQuestion(question: OpenQuestion, answer: String) {
+        decide(
+            openLoopAnswerCommand(question.spaceId, question.loop.id, answer),
+            sent = "Answered.",
+            reload = reloadAfterAnswer(question.missionId),
+        )
+    }
+
+    /** Discard an agent's proposed answer. The question stays open for a person to answer. */
+    fun dismissProposedAnswer(question: OpenQuestion) {
+        decide(
+            openLoopDismissCommand(question.spaceId, question.loop.id),
+            sent = "Proposal dismissed. The question is still open.",
+            reload = reloadAfterAnswer(question.missionId),
+        )
     }
 
     /** Forget a refused decision once the person has read why. Pending ones are not offered. */

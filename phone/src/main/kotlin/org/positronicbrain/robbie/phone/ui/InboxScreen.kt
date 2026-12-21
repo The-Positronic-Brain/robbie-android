@@ -29,7 +29,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import org.positronicbrain.robbie.core.NodeShape
 import org.positronicbrain.robbie.core.Notification
+import org.positronicbrain.robbie.phone.R
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.ui.res.painterResource
 
 /**
  * The inbox (spec §5.1).
@@ -62,16 +66,13 @@ fun InboxScreen(
     LaunchedEffect(Unit) { onRefresh() }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("Inbox") },
-                navigationIcon = { BackButton(onBack) },
-                actions = {
-                    if (unreadCount > 0) {
-                        TextButton(onClick = onMarkAllRead) { Text("Mark all read") }
-                    }
-                },
-            )
+            RobbieTopBar("Inbox", onBack) {
+                if (unreadCount > 0) {
+                    TextButton(onClick = onMarkAllRead) { Text("Mark all read") }
+                }
+            }
         },
     ) { padding ->
         LazyColumn(
@@ -80,7 +81,8 @@ fun InboxScreen(
         ) {
             if (notifications.isEmpty()) {
                 item {
-                    EmptyState(
+                    KindEmptyState(
+                        NodeShape.CIRCLE, MaterialTheme.colorScheme.primary, R.drawable.ic_lucide_bell,
                         title = "Nothing waiting",
                         detail = "When a transcript is ready, or a recording could not be " +
                             "transcribed, it appears here.",
@@ -104,28 +106,44 @@ private fun NotificationRow(notification: Notification, onClick: () -> Unit) {
     val unread = notification.readAt == null
     val urgent = notification.priority == "high" || notification.priority == "urgent"
 
+    val g = graphColors
+    // What it is about, in the shared vocabulary: a note's hexagon, a claim's square, a
+    // mission's diamond; anything else a plain circle with a bell.
+    val (shape, color, icon) = when (notification.subjectType) {
+        "evidence" -> Triple(NodeShape.HEXAGON, g.evidence, R.drawable.ic_lucide_audio_lines)
+        "claim" -> Triple(NodeShape.ROUNDED_SQUARE, g.claim, R.drawable.ic_lucide_quote)
+        "mission" -> Triple(NodeShape.DIAMOND, g.mission, R.drawable.ic_lucide_flag)
+        "open_loop" -> Triple(NodeShape.CIRCLE, MaterialTheme.colorScheme.primary, R.drawable.ic_lucide_message_circle_question)
+        else -> Triple(NodeShape.CIRCLE, MaterialTheme.colorScheme.primary, R.drawable.ic_lucide_bell)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .clickable(onClickLabel = "Open", role = androidx.compose.ui.semantics.Role.Button, onClick = onClick)
+            .heightIn(min = 56.dp)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // One dot, doing two jobs: unread, and how much it mattered. A row of icons here
-        // would be a legend nobody has.
-        Box(
-            modifier = Modifier
-                .padding(top = 6.dp)
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(
-                    when {
-                        !unread -> MaterialTheme.colorScheme.surfaceVariant
-                        urgent -> MaterialTheme.colorScheme.error
-                        else -> MaterialTheme.colorScheme.primary
-                    },
-                ),
-        )
+        // The glyph says what it is about; a dot on it says unread, red when it mattered.
+        Box {
+            NodeGlyph(
+                shape,
+                org.positronicbrain.robbie.core.Outline.SOLID,
+                if (urgent && unread) g.danger else color,
+                painterResource(icon),
+                Modifier.size(40.dp),
+                faded = !unread,
+            )
+            if (unread) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(if (urgent) g.danger else MaterialTheme.colorScheme.primary),
+                )
+            }
+        }
 
         Column(
             modifier = Modifier.weight(1f),

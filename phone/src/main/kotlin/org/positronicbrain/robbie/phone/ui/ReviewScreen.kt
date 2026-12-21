@@ -34,7 +34,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import org.positronicbrain.robbie.core.ClaimStanding
+import org.positronicbrain.robbie.core.NodeShape
+import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.phone.R
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import org.positronicbrain.robbie.core.ReviewClaim
 import org.positronicbrain.robbie.core.decidedClaimId
 
@@ -80,20 +88,21 @@ fun ReviewScreen(
     val proposed = claims.orEmpty().filter { !it.inDoubt }
     var confirmWithdraw by remember { mutableStateOf<ReviewClaim?>(null) }
 
+    val scroll = androidx.compose.material3.TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            TopAppBar(title = { Text("Review") }, navigationIcon = { BackButton(onBack) })
-        },
+        topBar = { RobbieTopBar("Review", onBack, scroll) },
     ) { padding ->
         PullToRefreshBox(
-            isRefreshing = loading,
+            isRefreshing = loading && claims != null,
             onRefresh = onRefresh,
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 32.dp),
             ) {
                 item {
@@ -106,35 +115,40 @@ fun ReviewScreen(
                     )
                 }
 
-                error?.let {
+                error?.let { item { ErrorBanner(it) } }
+
+                if (claims == null && loading) {
                     item {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.fillMaxWidth().padding(48.dp),
+                            contentAlignment = androidx.compose.ui.Alignment.Center,
+                        ) { androidx.compose.material3.CircularProgressIndicator() }
+                    }
+                } else if (claims == null) {
+                    item {
+                        KindEmptyState(
+                            NodeShape.ROUNDED_SQUARE, graphColors.claim, R.drawable.ic_lucide_quote,
+                            title = "The review queue is not loaded",
+                            detail = "This phone could not reach the brain. Pull down to try again.",
+                            action = "Try again", onAction = onRefresh,
+                        )
                     }
                 }
 
                 if (claims != null && claims.isEmpty()) {
                     item {
-                        EmptyState(
+                        KindEmptyState(
+                            NodeShape.ROUNDED_SQUARE, graphColors.evidence, R.drawable.ic_lucide_check,
                             title = "Nothing waiting on you",
                             detail = "When an agent proposes a claim, or a correction casts " +
                                 "doubt on something already accepted, it appears here.",
+                            outline = Outline.SOLID,
                         )
                     }
                 }
 
                 if (inDoubt.isNotEmpty()) {
-                    item { SectionLabel("Held, but in doubt — ${inDoubt.size}") }
+                    item { ListHeading("Held, but in doubt", "${inDoubt.size}", graphColors.doubt) }
                     items(inDoubt, key = { it.id }) { claim ->
                         ClaimCard(
                             claim = claim,
@@ -146,7 +160,7 @@ fun ReviewScreen(
                 }
 
                 if (proposed.isNotEmpty()) {
-                    item { SectionLabel("Proposed — ${proposed.size}") }
+                    item { ListHeading("Proposed", "${proposed.size}", graphColors.claim) }
                     items(proposed, key = { it.id }) { claim ->
                         ClaimCard(
                             claim = claim,
@@ -191,32 +205,41 @@ private fun ClaimCard(
     onAccept: () -> Unit,
     onWithdraw: () -> Unit,
 ) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = if (claim.inDoubt) {
-                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.35f)
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant
-            },
+    val g = graphColors
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(
+            if (claim.inDoubt) 1.5.dp else 1.dp,
+            if (claim.inDoubt) g.doubt else MaterialTheme.colorScheme.outlineVariant,
         ),
+        modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(claim.statement, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                describe(claim),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            claim.needsReviewReason?.takeIf { claim.inDoubt }?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+            Row {
+                ClaimGlyph(
+                    if (claim.inDoubt) ClaimStanding.IN_DOUBT else ClaimStanding.PROPOSED,
+                    Modifier.size(40.dp),
                 )
+                androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(claim.statement, style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        describe(claim),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    claim.needsReviewReason?.takeIf { claim.inDoubt }?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = g.doubt,
+                        )
+                    }
+                }
             }
 
             if (queued != null) {
@@ -229,7 +252,7 @@ private fun ClaimCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onAccept) {
+                Button(onClick = onAccept, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(
                         when {
                             claim.inDoubt -> "Still holds"
@@ -238,7 +261,7 @@ private fun ClaimCard(
                         },
                     )
                 }
-                OutlinedButton(onClick = onWithdraw) { Text("Withdraw") }
+                OutlinedButton(onClick = onWithdraw, modifier = Modifier.heightIn(min = 48.dp)) { Text("Withdraw") }
             }
             // §11.3: with no source, accepting records it on the person's authority. Said
             // before they tap, not after.

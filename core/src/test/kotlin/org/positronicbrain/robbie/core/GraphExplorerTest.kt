@@ -33,11 +33,16 @@ class GraphExplorerTest {
     fun `kinds differ by shape and edges by stroke, not colour alone`() {
         assertEquals(4, GRAPH_NODE_KINDS.map(::nodeShape).toSet().size)
         val strokes = GRAPH_EDGE_KINDS.map { edgeStyle(it) }
-        assertTrue(edgeStyle("contradicts").arrowAtSource && edgeStyle("contradicts").danger)
+        assertTrue(edgeStyle("contradicts").badge && edgeStyle("contradicts").danger)
+        assertEquals(Dash.DOTTED, edgeStyle("contradicts").dash)
         assertTrue(edgeStyle("refutes").danger)
+        assertEquals(LineEnd.BAR, edgeStyle("refutes").end)
+        assertEquals(LineEnd.OPEN_ARROW, edgeStyle("depends_on").end)
+        assertEquals(LineEnd.DOT, edgeStyle("mentions").end)
+        assertFalse(edgeStyle("in_mission").arrowAtTarget)
         assertFalse(edgeStyle("supports").danger)
-        // Every pair of kinds differs in dash, arrowheads or width.
-        assertEquals(strokes.size, strokes.map { Triple(it.dash, it.arrowAtTarget to it.arrowAtSource, it.widthDp) }.toSet().size)
+        // Every pair of kinds differs in dash, line end or width.
+        assertEquals(strokes.size, strokes.map { Triple(it.dash, it.end, it.widthDp) }.toSet().size)
     }
 
     @Test

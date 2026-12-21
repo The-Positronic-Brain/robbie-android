@@ -66,11 +66,9 @@ fun SettingsScreen(
     var revoking by remember { mutableStateOf<DeviceSummary?>(null) }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text("Settings") },
-                navigationIcon = { BackButton(onBack) },
-            )
+            RobbieTopBar("Settings", onBack)
         },
     ) { padding ->
         Column(

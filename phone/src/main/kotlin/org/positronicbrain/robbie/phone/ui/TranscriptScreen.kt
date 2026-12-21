@@ -154,7 +154,14 @@ fun TranscriptScreen(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             TopAppBar(
-                title = { Text(detail.title ?: "Untitled note", maxLines = 1) },
+                title = {
+                    NoteTitle(
+                        detail.title,
+                        detail.titleIsAuto,
+                        style = MaterialTheme.typography.titleLarge,
+                        maxLines = 1,
+                    )
+                },
                 navigationIcon = {
                     BackButton(
                         onBack = {
@@ -191,7 +198,12 @@ fun TranscriptScreen(
             PlayerBar(playback = playback, onToggle = onTogglePlay, onSeek = onSeek)
 
             if (detail.transcript.isEmpty()) {
-                EmptyState(
+                val failed = detail.ingestState == "failed"
+                KindEmptyState(
+                    shape = org.positronicbrain.robbie.core.NodeShape.HEXAGON,
+                    color = if (failed) graphColors.danger else graphColors.evidence,
+                    icon = if (failed) org.positronicbrain.robbie.phone.R.drawable.ic_lucide_file_x else org.positronicbrain.robbie.phone.R.drawable.ic_lucide_audio_lines,
+                    outline = if (failed) org.positronicbrain.robbie.core.Outline.SOLID else org.positronicbrain.robbie.core.Outline.DASHED,
                     title = when (detail.ingestState) {
                         "failed" -> "This one could not be transcribed"
                         else -> "Not transcribed yet"

@@ -56,9 +56,11 @@ fun WriteScreen(
     var error by remember { mutableStateOf<String?>(null) }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
-                title = { Text("Write a note") },
+                title = { Text("Write a note", style = barTitleStyle()) },
+                colors = barColors(),
                 navigationIcon = { BackButton(onBack) },
                 actions = {
                     TextButton(

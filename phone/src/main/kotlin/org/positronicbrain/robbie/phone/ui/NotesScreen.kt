@@ -108,6 +108,7 @@ import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.attentionLabel
 import org.positronicbrain.robbie.core.homeHeadline
 import org.positronicbrain.robbie.core.homeSummary
+import org.positronicbrain.robbie.core.missionStateName
 import org.positronicbrain.robbie.core.noteStage
 import org.positronicbrain.robbie.phone.R
 
@@ -139,6 +140,8 @@ fun NotesScreen(
     onOpenSearch: () -> Unit,
     onOpenGraph: () -> Unit,
     onOpenMission: (MissionListItem) -> Unit,
+    onOpenMissions: () -> Unit,
+    onOpenQuestions: () -> Unit,
     onWrite: () -> Unit,
     onDismissCommand: (PendingCommand) -> Unit,
     onOpenSettings: () -> Unit,
@@ -241,6 +244,8 @@ fun NotesScreen(
                             when (item.kind) {
                                 AttentionKind.IN_DOUBT, AttentionKind.PROPOSALS -> onOpenReview()
                                 AttentionKind.UNREAD -> onOpenInbox()
+                                AttentionKind.OPEN_QUESTIONS -> onOpenQuestions()
+                                AttentionKind.MISSIONS_TO_CLOSE -> onOpenMissions()
                                 AttentionKind.FAILED_NOTES ->
                                     state.notes.firstOrNull {
                                         noteStage(it.ingestState) == NoteStage.FAILED
@@ -254,12 +259,17 @@ fun NotesScreen(
                 }
 
                 item(key = "shortcuts") {
-                    Shortcuts(onOpenKnown = onOpenKnown, onOpenGraph = onOpenGraph)
+                    Shortcuts(
+                        activeMissions = summary.activeMissions,
+                        onOpenKnown = onOpenKnown,
+                        onOpenMissions = onOpenMissions,
+                        onOpenGraph = onOpenGraph,
+                    )
                 }
 
                 if (missions.isNotEmpty()) {
                     item(key = "missions") {
-                        Missions(missions = missions, onOpen = onOpenMission)
+                        Missions(missions = missions, onOpen = onOpenMission, onOpenAll = onOpenMissions)
                     }
                 }
 
@@ -438,7 +448,7 @@ private fun LucideButton(icon: Int, label: String, onClick: () -> Unit) {
  * (rounded square) about someone (circle). Decorative, so hidden from TalkBack.
  */
 @Composable
-private fun BrandMark(modifier: Modifier) {
+internal fun BrandMark(modifier: Modifier) {
     val g = graphColors
     val line = MaterialTheme.colorScheme.outline
     Canvas(modifier.clearAndSetSemantics { }) {
@@ -506,6 +516,9 @@ private fun lookOf(kind: AttentionKind): AttentionLook = when (kind) {
         AttentionLook(NodeShape.ROUNDED_SQUARE, Outline.DASHED, R.drawable.ic_lucide_quote)
     AttentionKind.REFUSED -> AttentionLook(NodeShape.CIRCLE, Outline.SOLID, R.drawable.ic_lucide_ban)
     AttentionKind.UNREAD -> AttentionLook(NodeShape.CIRCLE, Outline.SOLID, R.drawable.ic_lucide_bell)
+    AttentionKind.OPEN_QUESTIONS ->
+        AttentionLook(NodeShape.CIRCLE, Outline.DASHED, R.drawable.ic_lucide_message_circle_question)
+    AttentionKind.MISSIONS_TO_CLOSE -> AttentionLook(NodeShape.DIAMOND, Outline.SOLID, R.drawable.ic_lucide_flag)
     AttentionKind.FAILED_NOTES ->
         AttentionLook(NodeShape.HEXAGON, Outline.SOLID, R.drawable.ic_lucide_file_x)
     AttentionKind.WAITING_TO_SEND ->
@@ -516,8 +529,10 @@ private fun lookOf(kind: AttentionKind): AttentionLook = when (kind) {
 private fun attentionColor(kind: AttentionKind): Color {
     val g = graphColors
     return when (kind) {
-        AttentionKind.IN_DOUBT -> g.warning
+        AttentionKind.IN_DOUBT -> g.doubt
         AttentionKind.PROPOSALS -> g.claim
+        AttentionKind.OPEN_QUESTIONS -> MaterialTheme.colorScheme.primary
+        AttentionKind.MISSIONS_TO_CLOSE -> g.missionText
         AttentionKind.REFUSED, AttentionKind.FAILED_NOTES -> g.danger
         AttentionKind.UNREAD -> MaterialTheme.colorScheme.secondary
         AttentionKind.WAITING_TO_SEND -> g.evidence
@@ -527,6 +542,8 @@ private fun attentionColor(kind: AttentionKind): Color {
 private fun destinationOf(kind: AttentionKind): String = when (kind) {
     AttentionKind.IN_DOUBT, AttentionKind.PROPOSALS -> "Opens review"
     AttentionKind.UNREAD -> "Opens the inbox"
+    AttentionKind.OPEN_QUESTIONS -> "Opens open questions"
+    AttentionKind.MISSIONS_TO_CLOSE -> "Opens missions"
     AttentionKind.FAILED_NOTES -> "Opens the note"
     AttentionKind.REFUSED, AttentionKind.WAITING_TO_SEND -> "Shows what is on this phone"
 }
@@ -610,43 +627,20 @@ private fun CalmRow(glyph: Int, text: String, detail: String, onClick: (() -> Un
     }
 }
 
-/**
- * A node as the map draws it: a tinted silhouette, an outline in the state's stroke, and the
- * kind's icon. Decorative here, since every row that uses it says the same thing in words.
- */
-@Composable
-private fun NodeGlyph(
-    shape: NodeShape,
-    outline: Outline,
-    color: Color,
-    icon: Painter,
-    modifier: Modifier,
-    filled: Boolean = false,
-    onFilled: Color = Color.White,
-) {
-    Canvas(modifier.clearAndSetSemantics { }) {
-        val c = center
-        val r = size.minDimension * 0.40f
-        val d = density
-        drawPath(nodePath(shape, c, r), color.copy(alpha = if (filled) 1f else 0.14f))
-        drawPath(
-            nodePath(shape, c, r),
-            color,
-            style = Stroke(1.6f * d, pathEffect = outlineEffect(outline, d), cap = StrokeCap.Round),
-        )
-        drawIcon(icon, c, r * 1.0f, if (filled) onFilled else color)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------
 // Shortcuts and missions
 // ---------------------------------------------------------------------------------------------
 
 @Composable
-private fun Shortcuts(onOpenKnown: () -> Unit, onOpenGraph: () -> Unit) {
+private fun Shortcuts(
+    activeMissions: Int,
+    onOpenKnown: () -> Unit,
+    onOpenMissions: () -> Unit,
+    onOpenGraph: () -> Unit,
+) {
     val g = graphColors
     Row(
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp),
     ) {
         Shortcut(
@@ -655,6 +649,14 @@ private fun Shortcuts(onOpenKnown: () -> Unit, onOpenGraph: () -> Unit) {
             icon = R.drawable.ic_lucide_book_open,
             color = g.claim,
             onClick = onOpenKnown,
+            modifier = Modifier.weight(1f),
+        )
+        Shortcut(
+            label = "Missions",
+            detail = if (activeMissions == 0) "Start one" else "$activeMissions open",
+            icon = R.drawable.ic_lucide_flag,
+            color = g.missionText,
+            onClick = onOpenMissions,
             modifier = Modifier.weight(1f),
         )
         Shortcut(
@@ -677,17 +679,16 @@ private fun Shortcut(
     onClick: () -> Unit,
     modifier: Modifier,
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
+    Column(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
             .background(color.copy(alpha = 0.10f))
             .clickable(role = Role.Button, onClick = onClick)
-            .heightIn(min = 64.dp)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .heightIn(min = 84.dp)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Icon(painterResource(icon), contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
-        Spacer(Modifier.width(10.dp))
         Column {
             Text(
                 label,
@@ -708,45 +709,42 @@ private fun Shortcut(
 }
 
 @Composable
-private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) -> Unit) {
+private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) -> Unit, onOpenAll: () -> Unit) {
     val g = graphColors
-    val flag = painterResource(R.drawable.ic_lucide_flag)
     Column(Modifier.padding(top = 8.dp)) {
-        SectionTitle("Missions", trailing = "${missions.size}")
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) { SectionTitle("Missions", trailing = "${missions.size}") }
+            TextButton(onClick = onOpenAll, modifier = Modifier.padding(end = 8.dp, top = 16.dp)) {
+                Text("See all")
+            }
+        }
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             items(missions, key = { it.id }) { mission ->
-                val blocked = mission.state == "blocked"
+                val accent = when (mission.state) {
+                    "blocked" -> g.doubt
+                    "review" -> MaterialTheme.colorScheme.primary
+                    else -> MaterialTheme.colorScheme.outlineVariant
+                }
+                val questions = mission.openLoopCount ?: 0
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier
                         .clip(RoundedCornerShape(14.dp))
-                        .border(
-                            1.dp,
-                            if (blocked) g.warning else MaterialTheme.colorScheme.outlineVariant,
-                            RoundedCornerShape(14.dp),
-                        )
-                        .clickable(
-                            onClickLabel = "Find what was said about it",
-                            role = Role.Button,
-                        ) { onOpen(mission) }
+                        .border(1.dp, accent, RoundedCornerShape(14.dp))
+                        .clickable(onClickLabel = "Open mission", role = Role.Button) { onOpen(mission) }
                         .semantics {
-                            stateDescription = missionStateLabel(mission.state)
+                            stateDescription = missionStateLabel(mission.state) +
+                                if (questions > 0) ", $questions open questions" else ""
                         }
-                        .heightIn(min = 52.dp)
-                        .widthIn(max = 240.dp)
-                        .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                        .heightIn(min = 56.dp)
+                        .widthIn(max = 260.dp)
+                        .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
                 ) {
-                    NodeGlyph(
-                        NodeShape.DIAMOND,
-                        if (mission.state == "draft") Outline.DASHED else Outline.SOLID,
-                        if (blocked) g.warning else g.mission,
-                        flag,
-                        Modifier.size(32.dp),
-                    )
-                    Spacer(Modifier.width(8.dp))
+                    MissionGlyph(mission.state, Modifier.size(40.dp))
+                    Spacer(Modifier.width(6.dp))
                     Column {
                         Text(
                             mission.title,
@@ -755,9 +753,10 @@ private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) 
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            missionStateLabel(mission.state),
+                            missionStateLabel(mission.state) +
+                                if (questions > 0) " · $questions ${if (questions == 1) "question" else "questions"}" else "",
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (blocked) g.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (mission.state == "blocked") g.doubt else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -766,13 +765,7 @@ private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) 
     }
 }
 
-private fun missionStateLabel(state: String): String = when (state) {
-    "draft" -> "Draft"
-    "active" -> "Active"
-    "blocked" -> "Blocked"
-    "review" -> "In review"
-    else -> state.replaceFirstChar { it.uppercase() }
-}
+private fun missionStateLabel(state: String): String = missionStateName(state)
 
 @Composable
 private fun SectionTitle(text: String, trailing: String? = null) {
@@ -904,13 +897,7 @@ private fun NoteRow(note: AudioEvidence, last: Boolean, onClick: () -> Unit) {
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             Row(verticalAlignment = Alignment.Top) {
-                Text(
-                    title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
+                NoteTitle(note.title, note.titleIsAuto, modifier = Modifier.weight(1f))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     time,
@@ -939,11 +926,11 @@ private fun NoteRow(note: AudioEvidence, last: Boolean, onClick: () -> Unit) {
                         color
                     },
                 )
-                if ((note.speakerCount ?: 0) > 1) Tag("${note.speakerCount} voices")
+                if ((note.speakerCount ?: 0) > 1) Pill("${note.speakerCount} voices")
                 // Someone has been through this transcript: what a person agrees was said.
-                if (corrected) Tag("Corrected", gold)
+                if (corrected) Pill("Corrected", gold)
                 // Recorded as a conversation, transcribed as one voice.
-                if (note.diarizationUnavailable) Tag("One voice only")
+                if (note.diarizationUnavailable) Pill("One voice only")
             }
             note.ingestError?.let {
                 Text(
@@ -956,19 +943,6 @@ private fun NoteRow(note: AudioEvidence, last: Boolean, onClick: () -> Unit) {
             }
         }
     }
-}
-
-@Composable
-private fun Tag(label: String, color: Color? = null) {
-    val c = color ?: MaterialTheme.colorScheme.onSurfaceVariant
-    Text(
-        label,
-        style = MaterialTheme.typography.labelMedium,
-        color = c,
-        modifier = Modifier
-            .border(1.dp, c.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 1.dp),
-    )
 }
 
 /** Asking the server for the first time: placeholder nodes on the spine, not a blank page. */

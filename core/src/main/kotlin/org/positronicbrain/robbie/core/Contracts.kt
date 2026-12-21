@@ -102,6 +102,8 @@ data class AudioEvidence(
     val id: String,
     @SerialName("space_id") val spaceId: String,
     val title: String? = null,
+    /** The system derived [title] because the note has none of its own; shown quieter than a person's. */
+    @SerialName("title_is_auto") val titleIsAuto: Boolean = false,
     @SerialName("media_type") val mediaType: String? = null,
     @SerialName("byte_size") val byteSize: Long? = null,
     @SerialName("ingest_state") val ingestState: String,
@@ -131,6 +133,8 @@ data class AudioEvidenceDetail(
     val id: String,
     @SerialName("space_id") val spaceId: String,
     val title: String? = null,
+    /** The system derived [title] because the note has none of its own; shown quieter than a person's. */
+    @SerialName("title_is_auto") val titleIsAuto: Boolean = false,
     @SerialName("ingest_state") val ingestState: String,
     @SerialName("ingest_error") val ingestError: String? = null,
     @SerialName("duration_ms") val durationMs: Long? = null,
@@ -180,13 +184,29 @@ data class TranscriptCorrectionResult(
     val reverted: Int = 0,
 )
 
-/** Just enough of a mission to choose one (§9.5). The phone does not run missions yet. */
+/**
+ * One row of `GET /v1/missions` (§9.5).
+ *
+ * The two counts are Postgres `count(*)`, which the server's driver sends as strings; read as
+ * primitives, like [ReviewClaim.supportCount]. Null when unknown: a mission remembered by the
+ * cache keeps only id, title and state, and "unknown" must not read as "none".
+ */
 @Serializable
 data class MissionListItem(
     val id: String,
     val title: String,
     val state: String = "active",
-)
+    @SerialName("space_id") val spaceId: String? = null,
+    val objective: String? = null,
+    val priority: Int? = null,
+    @SerialName("due_at") val dueAt: String? = null,
+    @SerialName("updated_at") val updatedAt: String? = null,
+    @SerialName("open_loop_count") private val openLoopCountRaw: JsonPrimitive? = null,
+    @SerialName("claims_needing_review") private val claimsNeedingReviewRaw: JsonPrimitive? = null,
+) {
+    val openLoopCount: Int? get() = openLoopCountRaw?.content?.toIntOrNull()
+    val claimsInDoubt: Int? get() = claimsNeedingReviewRaw?.content?.toIntOrNull()
+}
 
 @Serializable
 data class MissionList(val items: List<MissionListItem> = emptyList())
@@ -510,6 +530,8 @@ data class SearchHit(
     @SerialName("evidence_id") val evidenceId: String,
     @SerialName("space_id") val spaceId: String,
     val title: String? = null,
+    /** The system derived [title] because the note has none of its own; shown quieter than a person's. */
+    @SerialName("title_is_auto") val titleIsAuto: Boolean = false,
     val score: Double = 0.0,
     val citations: List<SearchCitation> = emptyList(),
     @SerialName("created_at") val createdAt: String? = null,
@@ -558,6 +580,13 @@ data class GraphNode(
     /** Claim type, evidence source type, or mission state. */
     val detail: String? = null,
     val at: String? = null,
+    /** Claim nodes only: `accepted`, or `proposed`/`tentative` when asked for. */
+    @SerialName("review_state") val reviewState: String? = null,
+    /** Claim nodes only: a person was asked to look at this claim again (in doubt). */
+    @SerialName("needs_review") val needsReview: Boolean = false,
+    @SerialName("needs_review_reason") val needsReviewReason: String? = null,
+    /** Claim nodes only: an open contradiction joins it to another claim in the graph. */
+    val contested: Boolean = false,
 )
 
 @Serializable

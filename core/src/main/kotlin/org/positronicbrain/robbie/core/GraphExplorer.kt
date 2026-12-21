@@ -61,6 +61,19 @@ data class ClaimStatus(
     /** A warning ring (plus a glyph) around the node. */
     val warning: Boolean get() = !faded && (contested || needsReview)
 
+    /**
+     * The one standing the design language draws (DESIGN.md, "Standing of a claim"). Contested
+     * outranks in doubt: a contradiction is the stronger signal and gets the double red ring.
+     */
+    val standing: ClaimStanding
+        get() = when {
+            faded -> ClaimStanding.WITHDRAWN
+            contested -> ClaimStanding.CONTESTED
+            needsReview -> ClaimStanding.IN_DOUBT
+            state == ClaimState.PROPOSED || state == ClaimState.TENTATIVE -> ClaimStanding.PROPOSED
+            else -> ClaimStanding.HELD
+        }
+
     /** The few words shown beside the state in lists and the details sheet. */
     val caption: String
         get() = buildList {
@@ -73,39 +86,68 @@ data class ClaimStatus(
 enum class Outline { SOLID, DASHED, DOTTED }
 
 /**
+ * Where a claim stands, as every client draws it: held is a solid fill, proposed a hollow dashed
+ * outline, in doubt an orange ring with `triangle-alert`, contested a double red ring with
+ * `swords`, withdrawn faded and struck through.
+ */
+enum class ClaimStanding(val label: String) {
+    HELD("Held"),
+    PROPOSED("Proposed"),
+    IN_DOUBT("In doubt"),
+    CONTESTED("Contested"),
+    WITHDRAWN("Withdrawn"),
+}
+
+/**
  * The graph endpoint sends accepted claims only and puts the claim type in `detail`, so a state
  * on the wire is honoured when a newer server sends one in `detail`, and otherwise a claim is
  * accepted. [doubtIds] are claims the review queue says need a re-read.
  */
 fun claimStatus(node: GraphNode, contradicted: Set<String>, doubtIds: Set<String>): ClaimStatus {
     if (node.kind != "claim") return ClaimStatus()
-    val state = ClaimState.fromWire(node.detail) ?: ClaimState.ACCEPTED
+    // The server's own word first (`review_state`, `needs_review`, `contested`); older servers
+    // send none of them, and then the edges and the review queue decide.
+    val state = ClaimState.fromWire(node.reviewState)
+        ?: ClaimState.fromWire(node.detail)
+        ?: ClaimState.ACCEPTED
     return ClaimStatus(
         state = state,
-        contested = node.id in contradicted,
-        needsReview = node.id in doubtIds,
+        contested = node.contested || node.id in contradicted,
+        needsReview = node.needsReview || node.id in doubtIds,
     )
 }
 
-enum class Dash { SOLID, DASHED, DOTTED, LONG_DASH }
+enum class Dash { SOLID, DASHED, DOTTED, LONG_DASH, DASH_DOT }
 
-/** How a line is drawn. Every kind differs in stroke, not just colour; [danger] ones are red. */
+/** What sits at the target end of a line (DESIGN.md, "Relations"). */
+enum class LineEnd { NONE, ARROW, OPEN_ARROW, BAR, DOT }
+
+/** How a line is drawn. Every kind differs in stroke and end, not just colour; [danger] ones are red. */
 data class EdgeStyle(
     val dash: Dash,
-    val arrowAtTarget: Boolean,
-    val arrowAtSource: Boolean = false,
+    val end: LineEnd,
     val widthDp: Float,
     val danger: Boolean = false,
-)
+    /** A badge in the middle of the line (`swords` on a contradiction). */
+    val badge: Boolean = false,
+) {
+    val arrowAtTarget: Boolean get() = end == LineEnd.ARROW || end == LineEnd.OPEN_ARROW
+    val arrowAtSource: Boolean get() = false
+}
 
+/**
+ * The relation strokes every client shares: supports solid with a filled arrow, rests on long
+ * dashes with an open arrow, counts against thick red with a bar end, contradicts thick red dotted
+ * with a `swords` badge, belongs to fine dotted with no arrow, names dash-dot with a dot end.
+ */
 fun edgeStyle(kind: String): EdgeStyle = when (kind) {
-    "supports" -> EdgeStyle(Dash.SOLID, arrowAtTarget = true, widthDp = 1.6f)
-    "refutes" -> EdgeStyle(Dash.LONG_DASH, arrowAtTarget = true, widthDp = 2.2f, danger = true)
-    "contradicts" -> EdgeStyle(Dash.DASHED, arrowAtTarget = true, arrowAtSource = true, widthDp = 3f, danger = true)
-    "depends_on" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = true, widthDp = 2f)
-    "in_mission" -> EdgeStyle(Dash.SOLID, arrowAtTarget = false, widthDp = 1f)
-    "mentions" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = false, widthDp = 1.5f)
-    else -> EdgeStyle(Dash.SOLID, arrowAtTarget = false, widthDp = 1f)
+    "supports" -> EdgeStyle(Dash.SOLID, LineEnd.ARROW, widthDp = 1.6f)
+    "depends_on" -> EdgeStyle(Dash.LONG_DASH, LineEnd.OPEN_ARROW, widthDp = 1.8f)
+    "refutes" -> EdgeStyle(Dash.SOLID, LineEnd.BAR, widthDp = 3f, danger = true)
+    "contradicts" -> EdgeStyle(Dash.DOTTED, LineEnd.NONE, widthDp = 3f, danger = true, badge = true)
+    "in_mission" -> EdgeStyle(Dash.DOTTED, LineEnd.NONE, widthDp = 1f)
+    "mentions" -> EdgeStyle(Dash.DASH_DOT, LineEnd.DOT, widthDp = 1.4f)
+    else -> EdgeStyle(Dash.SOLID, LineEnd.NONE, widthDp = 1f)
 }
 
 /** The names the legend and the filter chips use, in a fixed order. */

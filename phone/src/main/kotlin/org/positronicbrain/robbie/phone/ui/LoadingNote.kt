@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -23,8 +24,15 @@ import androidx.compose.ui.Modifier
 @Composable
 fun LoadingNote(loading: Boolean, error: String?, onBack: () -> Unit) {
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(title = { Text("") }, navigationIcon = { BackButton(onBack) })
+            TopAppBar(
+                title = { Text("") },
+                navigationIcon = { BackButton(onBack) },
+                colors = androidx.compose.material3.TopAppBarDefaults.topAppBarColors(
+                    containerColor = MaterialTheme.colorScheme.background,
+                ),
+            )
         },
     ) { padding ->
         Box(
@@ -33,7 +41,10 @@ fun LoadingNote(loading: Boolean, error: String?, onBack: () -> Unit) {
         ) {
             when {
                 loading -> CircularProgressIndicator()
-                else -> EmptyState(
+                else -> KindEmptyState(
+                    shape = org.positronicbrain.robbie.core.NodeShape.HEXAGON,
+                    color = graphColors.evidence,
+                    icon = org.positronicbrain.robbie.phone.R.drawable.ic_lucide_file_text,
                     title = "This note is not on this phone",
                     detail = error
                         ?: "It has not been opened here before, so there is nothing to show " +

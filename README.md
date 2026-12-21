@@ -412,7 +412,8 @@ exercised on hardware.
 
 ## Notices
 
-The graph and home screens' icons (`phone/src/main/res/drawable/ic_lucide_*.xml`) are
+The phone's and the watch's icons (`phone/src/main/res/drawable/ic_lucide_*.xml`,
+`wear/src/main/res/drawable/ic_lucide_*.xml`) are
 [Lucide](https://lucide.dev) icons converted to Android vector drawables. Lucide is licensed
 under the ISC licence (Copyright (c) for Lucide Contributors; portions Copyright (c) 2013-2022
 Cole Bemis, Feather, MIT). The licence text is at https://github.com/lucide-icons/lucide/blob/main/LICENSE.

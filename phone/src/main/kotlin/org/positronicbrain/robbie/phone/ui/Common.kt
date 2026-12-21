@@ -130,3 +130,23 @@ fun relativeLabel(iso: String): String {
         else -> DAY.format(instant)
     }
 }
+
+private val WEEKDAY = DateTimeFormatter.ofPattern("EEEE").withZone(ZoneId.systemDefault())
+private val SHORT_DAY = DateTimeFormatter.ofPattern("d MMM").withZone(ZoneId.systemDefault())
+
+/** "Due today", "Due tomorrow", "Due Friday", "Due 10 Jan", or "Overdue". */
+fun dueLabel(iso: String): String {
+    val instant = runCatching { Instant.parse(iso) }.getOrNull() ?: return "Due"
+    val zone = ZoneId.systemDefault()
+    val days = java.time.temporal.ChronoUnit.DAYS.between(
+        Instant.now().atZone(zone).toLocalDate(),
+        instant.atZone(zone).toLocalDate(),
+    )
+    return when {
+        days < 0 -> "Overdue"
+        days == 0L -> "Due today"
+        days == 1L -> "Due tomorrow"
+        days < 7 -> "Due ${WEEKDAY.format(instant)}"
+        else -> "Due ${SHORT_DAY.format(instant)}"
+    }
+}

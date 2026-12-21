@@ -28,6 +28,10 @@ enum class AttentionKind {
     IN_DOUBT,
     REFUSED,
     PROPOSALS,
+    /** Open questions on open missions; an agent's proposed answer waits here too. */
+    OPEN_QUESTIONS,
+    /** Missions in review: only a person closes one (ADR 0023). */
+    MISSIONS_TO_CLOSE,
     UNREAD,
     FAILED_NOTES,
     WAITING_TO_SEND,
@@ -46,6 +50,8 @@ data class HomeSummary(
     val transcribing: Int,
     val failedNotes: Int,
     val activeMissions: Int,
+    /** Null when the missions were read from the cache, which keeps no counts. */
+    val openQuestions: Int?,
     val attention: List<AttentionItem>,
 ) {
     /** Everything known needs nothing. False while the review queue is unknown. */
@@ -74,11 +80,14 @@ fun homeSummary(
         commands.count { it.state == PendingCommand.STATE_REFUSED }
     val stages = notes.map { noteStage(it.ingestState) }
     val failed = stages.count { it == NoteStage.FAILED }
+    val openQuestions = openQuestionTotal(missions)
 
     val attention = listOf(
         AttentionItem(AttentionKind.IN_DOUBT, inDoubt ?: 0),
         AttentionItem(AttentionKind.REFUSED, refused),
         AttentionItem(AttentionKind.PROPOSALS, proposals ?: 0),
+        AttentionItem(AttentionKind.OPEN_QUESTIONS, openQuestions ?: 0),
+        AttentionItem(AttentionKind.MISSIONS_TO_CLOSE, missions.count { it.state == MissionStates.REVIEW }),
         AttentionItem(AttentionKind.UNREAD, unread.coerceAtLeast(0)),
         AttentionItem(AttentionKind.FAILED_NOTES, failed),
         AttentionItem(AttentionKind.WAITING_TO_SEND, waitingNotes + waitingCommands),
@@ -92,7 +101,8 @@ fun homeSummary(
         refused = refused,
         transcribing = stages.count { it == NoteStage.WAITING || it == NoteStage.TRANSCRIBING },
         failedNotes = failed,
-        activeMissions = missions.count { it.state != "done" && it.state != "archived" },
+        activeMissions = missions.count { !isTerminalMissionState(it.state) && it.state != "archived" },
+        openQuestions = openQuestions,
         attention = attention,
     )
 }
@@ -121,6 +131,8 @@ fun attentionLabel(item: AttentionItem, sentence: Boolean = false): String {
         AttentionKind.IN_DOUBT -> "$n ${s("claim")} in doubt"
         AttentionKind.REFUSED -> "$n ${s("change")} refused by the brain"
         AttentionKind.PROPOSALS -> "$n ${s("proposal")} to review"
+        AttentionKind.OPEN_QUESTIONS -> "$n open ${s("question")}"
+        AttentionKind.MISSIONS_TO_CLOSE -> "$n ${s("mission")} ready to close"
         AttentionKind.UNREAD -> "$n unread ${s("message")}"
         AttentionKind.FAILED_NOTES -> "$n ${s("note")} failed to transcribe"
         AttentionKind.WAITING_TO_SEND -> "$n waiting to send"

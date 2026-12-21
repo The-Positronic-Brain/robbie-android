@@ -11,6 +11,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import org.positronicbrain.robbie.core.OutboxNote
+import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.decidedOpenLoopId
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 
 /**
@@ -22,7 +24,7 @@ import org.positronicbrain.robbie.phone.audio.NotePlayer
  * everywhere: from a note to the list, from the inbox to the list, and from the list out of the
  * app, which is the only place leaving is the right answer.
  *
- * Nine routes and no more. Every one of them is somewhere a person goes on purpose; a phone
+ * Thirteen routes and no more. Every one of them is somewhere a person goes on purpose; a phone
  * with a drawer full of screens is a phone whose front page failed.
  */
 object Routes {
@@ -35,8 +37,13 @@ object Routes {
     const val KNOWN = "known"
     const val SEARCH = "search"
     const val GRAPH = "graph"
+    const val MISSIONS = "missions"
+    const val NEW_MISSION = "missions/new"
+    const val MISSION = "mission/{missionId}"
+    const val QUESTIONS = "questions"
 
     fun note(evidenceId: String) = "note/$evidenceId"
+    fun mission(missionId: String) = "mission/$missionId"
 }
 
 @Composable
@@ -55,6 +62,11 @@ fun RobbieNavHost(
     onLoadPlayback: (String) -> Unit,
 ) {
     val playback by player.state.collectAsState()
+    // Open questions already answered on this phone and waiting to send: their controls give way.
+    val queuedLoops = state.queuedCommands
+        .filter { it.state != PendingCommand.STATE_REFUSED && it.state != PendingCommand.STATE_SENT }
+        .mapNotNull { it.decidedOpenLoopId() }
+        .toSet()
 
     NavHost(navController = navController, startDestination = Routes.NOTES) {
         composable(Routes.NOTES) {
@@ -72,11 +84,9 @@ fun RobbieNavHost(
                 onOpenKnown = { navController.navigate(Routes.KNOWN) },
                 onOpenSearch = { navController.navigate(Routes.SEARCH) },
                 onOpenGraph = { navController.navigate(Routes.GRAPH) },
-                // The phone has no mission screen; what was said about one is a search away.
-                onOpenMission = { mission ->
-                    model.search(mission.title)
-                    navController.navigate(Routes.SEARCH)
-                },
+                onOpenMission = { mission -> navController.navigate(Routes.mission(mission.id)) },
+                onOpenMissions = { navController.navigate(Routes.MISSIONS) },
+                onOpenQuestions = { navController.navigate(Routes.QUESTIONS) },
                 onWrite = { navController.navigate(Routes.WRITE) },
                 onDismissCommand = model::dismissCommand,
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
@@ -138,9 +148,12 @@ fun RobbieNavHost(
                     // Read, then go. Marking first means a notification about a note that has
                     // since been deleted still stops nagging when the person has read it.
                     if (notification.readAt == null) model.markRead(listOf(notification.id))
-                    val evidenceId = notification.subjectId
-                    if (notification.subjectType == "evidence" && evidenceId != null) {
-                        navController.navigate(Routes.note(evidenceId))
+                    val subjectId = notification.subjectId
+                    when {
+                        subjectId == null -> Unit
+                        notification.subjectType == "evidence" -> navController.navigate(Routes.note(subjectId))
+                        notification.subjectType == "mission" -> navController.navigate(Routes.mission(subjectId))
+                        notification.subjectType == "claim" -> navController.navigate(Routes.REVIEW)
                     }
                 },
                 onMarkAllRead = { model.markRead(null) },
@@ -219,6 +232,80 @@ fun RobbieNavHost(
                 onOpenNote = { navController.navigate(Routes.note(it)) },
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onWithdraw = model::withdrawBelief,
+            )
+        }
+
+        composable(Routes.MISSIONS) {
+            MissionsScreen(
+                missions = state.allMissions,
+                loading = state.loadingMissions,
+                error = state.error,
+                message = state.message,
+                onBack = { navController.popBackStack() },
+                onRefresh = model::loadMissions,
+                onOpen = { navController.navigate(Routes.mission(it)) },
+                onNew = { navController.navigate(Routes.NEW_MISSION) },
+                onOpenQuestions = { navController.navigate(Routes.QUESTIONS) },
+                onDismissMessage = model::dismissMessage,
+            )
+        }
+
+        composable(Routes.NEW_MISSION) { entry ->
+            NewMissionScreen(
+                saving = state.savingMission,
+                error = state.error,
+                onBack = { navController.popBackStack() },
+                onCreate = { title, objective, doneWhen, start ->
+                    model.createMission(title, objective, doneWhen, start) { id ->
+                        // Replace the form with the new mission, only if the form is still showing.
+                        if (navController.currentBackStackEntry?.id == entry.id) {
+                            navController.navigate(Routes.mission(id)) {
+                                popUpTo(Routes.NEW_MISSION) { inclusive = true }
+                            }
+                        }
+                    }
+                },
+            )
+        }
+
+        composable(
+            Routes.MISSION,
+            arguments = listOf(navArgument("missionId") { type = NavType.StringType }),
+        ) { entry ->
+            val missionId = entry.arguments?.getString("missionId").orEmpty()
+            LaunchedEffect(missionId) { model.openMission(missionId) }
+            MissionScreen(
+                missionId = missionId,
+                snapshot = state.mission,
+                timeline = state.missionTimeline,
+                loading = state.loadingMission,
+                saving = state.savingMission,
+                error = state.error,
+                message = state.message,
+                queuedLoops = queuedLoops,
+                onBack = { navController.popBackStack() },
+                onRefresh = { model.openMission(missionId) },
+                onMove = { to, reason -> model.moveMission(missionId, to, reason) },
+                onAnswer = model::answerQuestion,
+                onDismissProposal = model::dismissProposedAnswer,
+                onOpenReview = { navController.navigate(Routes.REVIEW) },
+                onDismissMessage = model::dismissMessage,
+            )
+        }
+
+        composable(Routes.QUESTIONS) {
+            OpenQuestionsScreen(
+                questions = state.openQuestions,
+                loading = state.loadingQuestions,
+                error = state.error,
+                message = state.message,
+                queuedLoops = queuedLoops,
+                onBack = { navController.popBackStack() },
+                onRefresh = { model.loadOpenQuestions() },
+                onOpenMission = { navController.navigate(Routes.mission(it)) },
+                onAnswer = model::answerQuestion,
+                onDismissProposal = model::dismissProposedAnswer,
+                onDismissMessage = model::dismissMessage,
             )
         }
 

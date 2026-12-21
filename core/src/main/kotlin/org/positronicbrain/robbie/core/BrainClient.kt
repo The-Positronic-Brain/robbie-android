@@ -204,6 +204,92 @@ class BrainClient(
         MissionList.serializer(),
     )
 
+    /** Every mission in [spaceIds], closed ones included, for the missions screen (§9.5). */
+    suspend fun allMissions(spaceIds: List<String>): MissionList = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "missions",
+                        query = mapOf("space_ids" to spaceIds.joinToString(","), "limit" to "200"),
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        MissionList.serializer(),
+    )
+
+    /** Everything needed to pick a mission back up: state, beliefs, doubts, open questions. */
+    suspend fun mission(missionId: String, spaceIds: List<String>): MissionSnapshot = decode(
+        send { h ->
+            Request.Builder()
+                .url(url("v1", "missions", missionId, query = mapOf("space_ids" to spaceIds.joinToString(","))))
+                .headers(h)
+                .get()
+                .build()
+        },
+        MissionSnapshot.serializer(),
+    )
+
+    /** What happened to a mission, from the journal, oldest first as the server sends it. */
+    suspend fun missionTimeline(missionId: String, spaceIds: List<String>, limit: Int = 200): MissionTimeline =
+        decode(
+            send { h ->
+                Request.Builder()
+                    .url(
+                        url(
+                            "v1", "missions", missionId, "timeline",
+                            query = mapOf(
+                                "space_ids" to spaceIds.joinToString(","),
+                                "limit" to limit.coerceIn(1, 500).toString(),
+                            ),
+                        ),
+                    )
+                    .headers(h)
+                    .get()
+                    .build()
+            },
+            MissionTimeline.serializer(),
+        )
+
+    /**
+     * Create a mission. Online only: the server's offline command batch does not take
+     * `mission.create`, so there is no queue to put it in. The command id makes a retry safe.
+     */
+    suspend fun createMission(body: CreateMissionBody): CreateMissionResult {
+        val payload = json.encodeToString(CreateMissionBody.serializer(), body)
+        return decode(
+            send { h ->
+                Request.Builder()
+                    .url(url("v1", "missions"))
+                    .headers(h)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+            },
+            CreateMissionResult.serializer(),
+        )
+    }
+
+    /**
+     * Move a mission (ADR 0023): a person may close or reopen one; an agent gets 403. Online
+     * only, for the same reason as [createMission].
+     */
+    suspend fun transitionMission(missionId: String, body: TransitionMissionBody): TransitionMissionResult {
+        val payload = json.encodeToString(TransitionMissionBody.serializer(), body)
+        return decode(
+            send { h ->
+                Request.Builder()
+                    .url(url("v1", "missions", missionId, "transitions"))
+                    .headers(h)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+            },
+            TransitionMissionResult.serializer(),
+        )
+    }
+
     /**
      * Claims waiting on this person (§3.4).
      *

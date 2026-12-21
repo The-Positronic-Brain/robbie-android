@@ -39,6 +39,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import org.positronicbrain.robbie.core.Belief
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
+import org.positronicbrain.robbie.core.NodeShape
+import org.positronicbrain.robbie.phone.R
 import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.containsFolded
 import org.positronicbrain.robbie.core.decidedClaimId
@@ -82,19 +89,26 @@ fun KnownScreen(
     val waiting = queuedWithdrawals(queuedCommands)
     val shown = beliefs.orEmpty().filter { containsFolded(it.statement, filter) }
 
+    val scroll = androidx.compose.material3.TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
+        modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
-                title = { Text("What I know") },
-                navigationIcon = { BackButton(onBack) },
+            RobbieTopBar("What I know", onBack, scroll) {
                 // How the claims hang together lives one step from the list of them.
-                actions = { TextButton(onClick = onOpenGraph) { Text("Connections") } },
-            )
+                androidx.compose.material3.IconButton(onClick = onOpenGraph) {
+                    androidx.compose.material3.Icon(
+                        painterResource(R.drawable.ic_lucide_share_2),
+                        contentDescription = "Belief map",
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            }
         },
     ) { padding ->
         PullToRefreshBox(
-            isRefreshing = loading,
+            isRefreshing = loading && beliefs != null,
             onRefresh = onRefresh,
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
@@ -118,41 +132,52 @@ fun KnownScreen(
                         OutlinedTextField(
                             value = filter,
                             onValueChange = { filter = it },
-                            label = { Text("Filter") },
+                            placeholder = { Text("Filter what you know") },
                             singleLine = true,
+                            shape = RoundedCornerShape(28.dp),
+                            leadingIcon = {
+                                androidx.compose.material3.Icon(
+                                    painterResource(R.drawable.ic_lucide_search),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            },
                             modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }
 
-                error?.let {
-                    item {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(8.dp),
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.padding(12.dp),
-                            )
-                        }
-                    }
-                }
+                error?.let { item { ErrorBanner(it) } }
 
-                if (beliefs != null && beliefs.isEmpty()) {
+                if (beliefs == null && loading) {
                     item {
-                        EmptyState(
+                        androidx.compose.foundation.layout.Box(
+                            Modifier.fillMaxWidth().padding(48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) { androidx.compose.material3.CircularProgressIndicator() }
+                    }
+                } else if (beliefs == null) {
+                    item {
+                        KindEmptyState(
+                            NodeShape.ROUNDED_SQUARE, graphColors.claim, R.drawable.ic_lucide_book_open,
+                            title = "Not loaded",
+                            detail = "This phone could not reach the brain. Pull down to try again.",
+                            action = "Try again", onAction = onRefresh,
+                        )
+                    }
+                } else if (beliefs.isEmpty()) {
+                    item {
+                        KindEmptyState(
+                            NodeShape.ROUNDED_SQUARE, graphColors.claim, R.drawable.ic_lucide_quote,
                             title = "Nothing accepted yet",
                             detail = "Claims you accept in Review appear here, and stay until " +
                                 "you withdraw them.",
                         )
                     }
-                } else if (beliefs != null && shown.isEmpty()) {
+                } else if (shown.isEmpty()) {
                     item {
-                        EmptyState(
+                        KindEmptyState(
+                            NodeShape.ROUNDED_SQUARE, graphColors.claim, R.drawable.ic_lucide_search,
                             title = "Nothing matches",
                             detail = "No accepted claim contains \"${filter.trim()}\".",
                         )
@@ -161,9 +186,9 @@ fun KnownScreen(
 
                 if (shown.isNotEmpty()) {
                     item {
-                        SectionLabel(
-                            if (filter.isBlank()) "Believed — ${shown.size}"
-                            else "Matching — ${shown.size} of ${beliefs.orEmpty().size}",
+                        ListHeading(
+                            if (filter.isBlank()) "Believed" else "Matching",
+                            if (filter.isBlank()) "${shown.size}" else "${shown.size} of ${beliefs.orEmpty().size}",
                         )
                     }
                     items(shown, key = { it.id }) { belief ->
@@ -211,30 +236,41 @@ fun KnownScreen(
 
 @Composable
 private fun BeliefCard(belief: Belief, queued: Boolean, onWithdraw: () -> Unit) {
-    Card(
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(
-            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-        ),
     ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Text(belief.statement, style = MaterialTheme.typography.bodyLarge)
-            Text(
-                describe(belief),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        Row(Modifier.padding(14.dp)) {
+            ClaimGlyph(
+                if (queued) org.positronicbrain.robbie.core.ClaimStanding.WITHDRAWN else org.positronicbrain.robbie.core.ClaimStanding.HELD,
+                Modifier.size(40.dp),
             )
-            if (queued) {
-                Text(
-                    "Withdrawn — on this phone, waiting to send",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            } else {
-                OutlinedButton(onClick = onWithdraw) { Text("Withdraw") }
+            androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(belief.statement, style = MaterialTheme.typography.bodyLarge)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Memory Gold: a person accepted this, the one thing gold means.
+                    Pill("Accepted by you", humanAuthorityColor)
+                    Text(
+                        describe(belief),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                if (queued) {
+                    Text(
+                        "Withdrawn — on this phone, waiting to send",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                } else {
+                    OutlinedButton(onClick = onWithdraw, modifier = Modifier.heightIn(min = 48.dp)) { Text("Withdraw") }
+                }
             }
         }
     }
@@ -308,9 +344,7 @@ private const val OTHER = "Another reason"
 private fun describe(belief: Belief): String = buildList {
     belief.claimType?.let { add(it) }
     belief.sensitivity?.takeIf { it != "internal" }?.let { add(it) }
-    belief.acceptedAt?.let { relativeLabel(it).takeIf(String::isNotEmpty) }?.let {
-        add("accepted $it")
-    }
+    belief.acceptedAt?.let { relativeLabel(it).takeIf(String::isNotEmpty) }?.let { add(it) }
 }.joinToString(" · ")
 
 /** Claim ids with a withdrawal still on this phone, so it is not offered twice. */

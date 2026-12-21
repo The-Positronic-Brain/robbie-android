@@ -1,9 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.CornerRadius
@@ -20,7 +17,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -30,18 +26,25 @@ import kotlin.math.sqrt
 import org.positronicbrain.robbie.core.Dash
 import org.positronicbrain.robbie.core.EdgeStyle
 import org.positronicbrain.robbie.core.GraphNode
+import org.positronicbrain.robbie.core.LineEnd
+import org.positronicbrain.robbie.core.ClaimStanding
 import org.positronicbrain.robbie.core.NodeShape
 import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.phone.R
 
 /**
- * The graph's colours. Hue says kind only as a second cue: every kind also has its own shape and
- * icon, and every state its own outline, so none of it depends on telling hues apart.
+ * The colours of what is stored, from the shared design language (org profile DESIGN.md), so
+ * the phone, the watch and the web read alike. Hue says kind only as a second cue: every kind
+ * also has its own shape and icon, and every state its own outline or badge.
  *
- * The three kind hues were checked with the dataviz palette validator against the app's own
- * surfaces: light `#0B6FC2 #2F7A2F #A33A8A` on white, dark `#4DA3F0 #4FB35A #D873BA` on the navy
- * surface, both passing every check. Missions are neutral (ink). Danger and warning are status
- * colours and always travel with a stroke style or a glyph.
+ *   Claim    rounded square  quote      #0072B2 / #3D9BE0
+ *   Note     hexagon         file-text  #2F7A2F / #4FB35A
+ *   Mission  diamond         flag       #B8860B / #C99412
+ *   Entity   circle          user, …    #C06A99 / #D474A8
+ *
+ * The palette passes the 3:1 contrast check on white and on `#070E20`. [doubt] is the in-doubt
+ * ring (#C2410C / #FB923C), [danger] the contested ring and the lines that count against.
+ * Memory Gold is not here: it means "a person confirmed this", see `humanAuthorityColor`.
  */
 @Immutable
 class GraphColors(
@@ -51,7 +54,12 @@ class GraphColors(
     val mission: Color,
     val onNode: Color,
     val danger: Color,
+    /** In doubt: the orange ring with `triangle-alert`. */
+    val doubt: Color,
+    /** Kept for warnings that are not a claim's standing (a blocked mission, say). */
     val warning: Color,
+    /** Text in a kind's colour on the app's surfaces: the darker shade, for 4.5:1. */
+    val missionText: Color,
 ) {
     fun kind(kind: String): Color = when (kind) {
         "claim" -> claim
@@ -63,29 +71,33 @@ class GraphColors(
 }
 
 private val LightGraph = GraphColors(
-    claim = Color(0xFF0B6FC2),
+    claim = Color(0xFF0072B2),
     evidence = Color(0xFF2F7A2F),
-    entity = Color(0xFFA33A8A),
-    mission = Color(0xFF0B1638),
+    entity = Color(0xFFC06A99),
+    mission = Color(0xFFB8860B),
     onNode = Color.White,
     danger = Color(0xFFC62828),
-    warning = Color(0xFF8A6100),
+    doubt = Color(0xFFC2410C),
+    warning = Color(0xFFC2410C),
+    missionText = Color(0xFF8A6508),
 )
 
 private val DarkGraph = GraphColors(
-    claim = Color(0xFF4DA3F0),
+    claim = Color(0xFF3D9BE0),
     evidence = Color(0xFF4FB35A),
-    entity = Color(0xFFD873BA),
-    mission = Color(0xFFE3E8F0),
-    onNode = Color(0xFF0B1638),
+    entity = Color(0xFFD474A8),
+    mission = Color(0xFFC99412),
+    onNode = Color(0xFF070E20),
     danger = Color(0xFFFF7B80),
-    warning = Color(0xFFD9A021),
+    doubt = Color(0xFFFB923C),
+    warning = Color(0xFFFB923C),
+    missionText = Color(0xFFE0B040),
 )
 
 val graphColors: GraphColors
     @Composable get() = if (isSystemInDarkTheme()) DarkGraph else LightGraph
 
-/** The icons a node can wear: Lucide vectors for kinds, Material for the two state glyphs. */
+/** The icons a node can wear: Lucide vectors for kinds and for the standing badges. */
 @Immutable
 class GraphIcons(
     val user: Painter,
@@ -98,6 +110,8 @@ class GraphIcons(
     val unknown: Painter,
     val warning: Painter,
     val reread: Painter,
+    val swords: Painter,
+    val tag: Painter,
 ) {
     fun forNode(node: GraphNode): Painter = when (node.kind) {
         "claim" -> claim
@@ -108,6 +122,7 @@ class GraphIcons(
             "organization" -> organization
             "project" -> project
             "place" -> place
+            "topic", "tag", "concept" -> tag
             else -> unknown
         }
         else -> unknown
@@ -132,8 +147,10 @@ fun rememberGraphIcons(): GraphIcons = GraphIcons(
     evidence = painterResource(R.drawable.ic_lucide_file_text),
     mission = painterResource(R.drawable.ic_lucide_flag),
     unknown = painterResource(R.drawable.ic_lucide_circle_dot),
-    warning = rememberVectorPainter(Icons.Filled.Warning),
-    reread = rememberVectorPainter(Icons.Filled.Refresh),
+    warning = painterResource(R.drawable.ic_lucide_triangle_alert),
+    reread = painterResource(R.drawable.ic_lucide_history),
+    swords = painterResource(R.drawable.ic_lucide_swords),
+    tag = painterResource(R.drawable.ic_lucide_tag),
 )
 
 /** The silhouette of a node, centred on [c], with [r] as the radius of the circle that holds it. */
@@ -178,11 +195,13 @@ fun dashEffect(dash: Dash, d: Float): PathEffect? = when (dash) {
     Dash.DASHED -> PathEffect.dashPathEffect(floatArrayOf(10f * d, 6f * d))
     Dash.DOTTED -> PathEffect.dashPathEffect(floatArrayOf(1.5f * d, 5f * d))
     Dash.LONG_DASH -> PathEffect.dashPathEffect(floatArrayOf(18f * d, 7f * d))
+    Dash.DASH_DOT -> PathEffect.dashPathEffect(floatArrayOf(10f * d, 4f * d, 1.5f * d, 4f * d))
 }
 
 /**
  * A line from [a] to [b] trimmed back by [ra] and [rb] so it ends at the nodes' edges, in the
- * kind's dash pattern, with arrowheads where the style wants them. [d] is pixels per dp.
+ * kind's dash pattern, with the kind's end mark (filled arrow, open arrow, bar or dot) when
+ * [arrows] is on. [d] is pixels per dp.
  */
 fun DrawScope.drawGraphEdge(
     a: Offset,
@@ -205,28 +224,95 @@ fun DrawScope.drawGraphEdge(
     val head = (6f + style.widthDp * 1.6f) * d * (if (widthScale > 1f) 1.2f else 1f)
     val start = Offset(a.x + ux * ra, a.y + uy * ra)
     val end = Offset(b.x - ux * rb, b.y - uy * rb)
-    // The line stops at the base of an arrowhead so a dashed stroke does not poke through it.
-    val arrowAtSource = arrows && style.arrowAtSource
-    val arrowAtTarget = arrows && style.arrowAtTarget
-    val lineStart = if (arrowAtSource) Offset(start.x + ux * head * 0.7f, start.y + uy * head * 0.7f) else start
-    val lineEnd = if (arrowAtTarget) Offset(end.x - ux * head * 0.7f, end.y - uy * head * 0.7f) else end
-    drawLine(color, lineStart, lineEnd, strokeWidth = width, cap = StrokeCap.Round, pathEffect = dashEffect(style.dash, d))
-    if (arrowAtTarget) drawArrowHead(end, atan2(uy, ux), head, color)
-    if (arrowAtSource) drawArrowHead(start, atan2(-uy, -ux), head, color)
+    val endMark = if (arrows) style.end else LineEnd.NONE
+    // The line stops at the base of a filled arrowhead so a dashed stroke does not poke through.
+    val lineEnd = if (endMark == LineEnd.ARROW) Offset(end.x - ux * head * 0.7f, end.y - uy * head * 0.7f) else end
+    drawLine(color, start, lineEnd, strokeWidth = width, cap = StrokeCap.Round, pathEffect = dashEffect(style.dash, d))
+    val angle = atan2(uy, ux)
+    when (endMark) {
+        LineEnd.ARROW -> drawArrowHead(end, angle, head, color, filled = true, width = width)
+        LineEnd.OPEN_ARROW -> drawArrowHead(end, angle, head, color, filled = false, width = maxOf(width, 1.5f * d))
+        LineEnd.BAR -> {
+            val half = head * 0.6f
+            val px = -uy * half
+            val py = ux * half
+            drawLine(color, Offset(end.x - px, end.y - py), Offset(end.x + px, end.y + py), strokeWidth = width, cap = StrokeCap.Round)
+        }
+        LineEnd.DOT -> drawCircle(color, radius = maxOf(width * 1.6f, 3f * d), center = end)
+        LineEnd.NONE -> Unit
+    }
 }
 
-private fun DrawScope.drawArrowHead(tip: Offset, angle: Float, size: Float, color: Color) {
+private fun DrawScope.drawArrowHead(tip: Offset, angle: Float, size: Float, color: Color, filled: Boolean, width: Float) {
     val spread = 0.45f
     val p = Path().apply {
-        moveTo(tip.x, tip.y)
-        lineTo(tip.x - size * cos(angle - spread), tip.y - size * sin(angle - spread))
+        moveTo(tip.x - size * cos(angle - spread), tip.y - size * sin(angle - spread))
+        lineTo(tip.x, tip.y)
         lineTo(tip.x - size * cos(angle + spread), tip.y - size * sin(angle + spread))
-        close()
+        if (filled) close()
     }
-    drawPath(p, color)
+    if (filled) drawPath(p, color) else drawPath(p, color, style = Stroke(width, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
 }
 
 /** An outline ring around a node's silhouette, [gap] pixels outside it. */
 fun DrawScope.drawRing(shape: NodeShape, c: Offset, r: Float, gap: Float, color: Color, width: Float, effect: PathEffect?) {
     drawPath(nodePath(shape, c, r + gap), color, style = Stroke(width, pathEffect = effect, cap = StrokeCap.Round))
+}
+
+/**
+ * A claim's standing drawn around its silhouette, as every client draws it (DESIGN.md): nothing
+ * for held, a dashed outline for proposed, an orange ring for in doubt, a double red ring for
+ * contested. Withdrawn is drawn by the caller (faded fill) and struck through here. The badge
+ * (`triangle-alert`, `swords`) is [drawStandingBadge], drawn only when there is room for it.
+ */
+fun DrawScope.drawClaimStanding(
+    standing: ClaimStanding,
+    shape: NodeShape,
+    c: Offset,
+    r: Float,
+    colors: GraphColors,
+    kindColor: Color,
+    d: Float,
+    scale: Float = 1f,
+    alpha: Float = 1f,
+) {
+    when (standing) {
+        ClaimStanding.HELD -> Unit
+        ClaimStanding.PROPOSED ->
+            drawRing(shape, c, r, 3f * scale * d, kindColor.copy(alpha = alpha), 1.75f * d, outlineEffect(Outline.DASHED, d))
+        ClaimStanding.IN_DOUBT ->
+            drawRing(shape, c, r, 4f * scale * d, colors.doubt.copy(alpha = alpha), 3f * scale * d, null)
+        ClaimStanding.CONTESTED -> {
+            drawRing(shape, c, r, 3.5f * scale * d, colors.danger.copy(alpha = alpha), 2f * scale * d, null)
+            drawRing(shape, c, r, 7.5f * scale * d, colors.danger.copy(alpha = alpha), 2f * scale * d, null)
+        }
+        ClaimStanding.WITHDRAWN ->
+            drawLine(
+                kindColor.copy(alpha = alpha),
+                Offset(c.x - r * 1.1f, c.y + r * 0.6f),
+                Offset(c.x + r * 1.1f, c.y - r * 0.6f),
+                strokeWidth = 2f * d,
+                cap = StrokeCap.Round,
+            )
+    }
+}
+
+/** The badge of a standing, top right of the node: `triangle-alert` in doubt, `swords` contested. */
+fun DrawScope.drawStandingBadge(
+    standing: ClaimStanding,
+    c: Offset,
+    r: Float,
+    colors: GraphColors,
+    icons: GraphIcons,
+    badgeRadius: Float,
+    alpha: Float = 1f,
+) {
+    val (fill, icon) = when (standing) {
+        ClaimStanding.IN_DOUBT -> colors.doubt to icons.warning
+        ClaimStanding.CONTESTED -> colors.danger to icons.swords
+        else -> return
+    }
+    val bc = Offset(c.x + r * 0.85f, c.y - r * 0.85f)
+    drawCircle(fill.copy(alpha = alpha), badgeRadius, bc)
+    drawIcon(icon, bc, badgeRadius * 1.25f, Color.White, alpha)
 }

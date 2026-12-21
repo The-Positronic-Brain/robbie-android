@@ -126,6 +126,7 @@ import android.view.accessibility.AccessibilityManager
 import org.positronicbrain.robbie.core.Belief
 import org.positronicbrain.robbie.core.BeliefGraph
 import org.positronicbrain.robbie.core.Camera
+import org.positronicbrain.robbie.core.ClaimStanding
 import org.positronicbrain.robbie.core.ClaimState
 import org.positronicbrain.robbie.core.ClaimStatus
 import org.positronicbrain.robbie.core.GRAPH_EDGE_KINDS
@@ -323,11 +324,12 @@ fun GraphScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("How it connects", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                title = { Text("How it connects", maxLines = 1, overflow = TextOverflow.Ellipsis, style = barTitleStyle()) },
+                colors = barColors(),
                 navigationIcon = { BackButton(onBack) },
                 actions = {
                     IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search the graph")
+                        Icon(painterResource(R.drawable.ic_lucide_search), contentDescription = "Search the graph", modifier = Modifier.size(22.dp))
                     }
                     IconButton(onClick = { listMode = !listMode }) {
                         Icon(
@@ -821,9 +823,8 @@ private fun GraphCanvas(
                 val mid = Offset((a.x + b.x) / 2, (a.y + b.y) / 2)
                 if (!onScreen(mid)) continue
                 val alpha = if (lit) 1f else 0.3f
-                drawCircle(colors.danger.copy(alpha = alpha), 9.dp.toPx(), mid)
-                val t = measurer.measure("≠", badgeStyle.copy(fontSize = 13.sp), maxLines = 1)
-                drawText(t, color = colors.onNode, topLeft = Offset(mid.x - t.size.width / 2f, mid.y - t.size.height / 2f))
+                drawCircle(colors.danger.copy(alpha = alpha), 10.dp.toPx(), mid)
+                drawIcon(icons.swords, mid, 13.dp.toPx(), Color.White, alpha)
             }
         }
 
@@ -862,20 +863,23 @@ private fun GraphCanvas(
             if (node.id == selected) {
                 drawRing(shape, c, r, maxOf(9f * small, 4f) * d, primary, 3.dp.toPx(), null)
             }
-            // The warning ring sits outside the state outline: two rings means "look at this".
-            if (status?.warning == true && look.icons) {
-                drawRing(shape, c, r, 8f * small * d, colors.warning.copy(alpha = alpha), 3f * small * d, null)
-            }
+            val standing = status?.standing
             drawPath(nodePath(shape, c, r), surface.copy(alpha = alpha))
-            drawPath(nodePath(shape, c, r), kindColor.copy(alpha = alpha), style = Fill)
-            if (status != null && look.icons) {
-                drawRing(shape, c, r, 4f * small * d, kindColor.copy(alpha = alpha), 1.75f * d, outlineEffect(status.outline, d))
+            if (standing == ClaimStanding.PROPOSED) {
+                // Hollow: a suggestion nothing rests on yet.
+                drawPath(nodePath(shape, c, r), kindColor.copy(alpha = alpha * 0.16f), style = Fill)
+                drawPath(nodePath(shape, c, r), kindColor.copy(alpha = alpha), style = Stroke(1.75f * d, pathEffect = outlineEffect(Outline.DASHED, d)))
+            } else {
+                drawPath(nodePath(shape, c, r), kindColor.copy(alpha = alpha), style = Fill)
             }
-            if (look.icons) drawIcon(icons.forNode(node), c, r * 1.15f, colors.onNode, alpha)
-            if (status?.warning == true && look.badges) {
-                val bc = Offset(c.x + r * 0.8f, c.y - r * 0.8f)
-                drawCircle(colors.warning, 9.dp.toPx(), bc)
-                drawIcon(if (status.contested) icons.warning else icons.reread, bc, 12.dp.toPx(), Color.White)
+            if (standing != null && look.icons) {
+                drawClaimStanding(standing, shape, c, r, colors, kindColor, d, small, alpha)
+            }
+            if (look.icons) {
+                drawIcon(icons.forNode(node), c, r * 1.15f, if (standing == ClaimStanding.PROPOSED) kindColor else colors.onNode, alpha)
+            }
+            if (standing != null && look.badges) {
+                drawStandingBadge(standing, c, r, colors, icons, 9.dp.toPx(), alpha)
             }
             if (look.badges) {
                 hidden[node.id]?.let { n ->
@@ -1066,7 +1070,11 @@ private fun DetailsSheet(
                         Text(
                             it.caption,
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (it.warning) colors.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = when (it.standing) {
+                                ClaimStanding.CONTESTED -> colors.danger
+                                ClaimStanding.IN_DOUBT -> colors.doubt
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
                             fontWeight = if (it.warning) FontWeight.Bold else null,
                         )
                     }
@@ -1163,17 +1171,15 @@ private fun Legend(onClose: () -> Unit) {
                 LegendNode("Organization", NodeShape.CIRCLE, colors.entity, icons.organization, null, false)
                 LegendNode("Project", NodeShape.CIRCLE, colors.entity, icons.project, null, false)
                 LegendNode("Place", NodeShape.CIRCLE, colors.entity, icons.place, null, false)
-                LegendNode("Claim", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, Outline.SOLID, false)
+                LegendNode("Claim", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, null, false)
                 LegendNode("Note", NodeShape.HEXAGON, colors.evidence, icons.evidence, null, false)
                 LegendNode("Mission", NodeShape.DIAMOND, colors.mission, icons.mission, null, false)
             }
-            SectionLabel("Outline: where a claim stands")
+            SectionLabel("Outline and badge: where a claim stands")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                LegendNode("Accepted", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, Outline.SOLID, false)
-                LegendNode("Proposed", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, Outline.DASHED, false)
-                LegendNode("Tentative", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, Outline.DOTTED, false)
-                LegendNode("Withdrawn or replaced", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, Outline.SOLID, true)
-                LegendNode("Contested or needs a re-read", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, Outline.SOLID, false, warning = true)
+                ClaimStanding.entries.forEach { standing ->
+                    StandingLegend(standing)
+                }
             }
             Text("A “+3” badge means three connections are not shown yet: tap it.", style = MaterialTheme.typography.bodySmall)
             SectionLabel("Lines")
@@ -1195,6 +1201,32 @@ private fun Legend(onClose: () -> Unit) {
                 }
             }
         }
+    }
+}
+
+/** One claim standing in the legend, drawn exactly as on the map. */
+@Composable
+private fun StandingLegend(standing: ClaimStanding) {
+    val colors = graphColors
+    val icons = rememberGraphIcons()
+    val d = LocalDensity.current.density
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Canvas(Modifier.size(44.dp)) {
+            val c = Offset(size.width / 2, size.height / 2)
+            val r = 11.dp.toPx()
+            val shape = NodeShape.ROUNDED_SQUARE
+            val a = if (standing == ClaimStanding.WITHDRAWN) 0.45f else 1f
+            if (standing == ClaimStanding.PROPOSED) {
+                drawPath(nodePath(shape, c, r), colors.claim.copy(alpha = 0.16f))
+                drawPath(nodePath(shape, c, r), colors.claim, style = Stroke(1.75f * d, pathEffect = outlineEffect(Outline.DASHED, d)))
+            } else {
+                drawPath(nodePath(shape, c, r), colors.claim.copy(alpha = a))
+            }
+            drawClaimStanding(standing, shape, c, r, colors, colors.claim, d)
+            drawIcon(icons.claim, c, r * 1.15f, if (standing == ClaimStanding.PROPOSED) colors.claim else colors.onNode, a)
+            drawStandingBadge(standing, c, r, colors, icons, 7.dp.toPx())
+        }
+        Text(standing.label, style = MaterialTheme.typography.bodySmall)
     }
 }
 

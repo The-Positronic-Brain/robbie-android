@@ -19,7 +19,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.foundation.background
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,16 +65,33 @@ fun PairScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(rememberScrollState())
             .padding(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         Spacer(Modifier.height(24.dp))
-        Text("Robbie", style = MaterialTheme.typography.headlineMedium)
+        androidx.compose.foundation.layout.Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+            BrandMark(Modifier.size(44.dp))
+            Spacer(Modifier.width(12.dp))
+            Text(
+                "Robbie",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Black,
+                    fontSize = 40.sp,
+                    letterSpacing = (-1).sp,
+                ),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
         Text(
-            "Pair this phone with your Brain Server.",
+            "Pair this phone with your Brain Server. Then say something: notes, what they " +
+                "support, the missions they belong to and who they name all live in one map.",
             style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+        KindsStrip()
 
         OutlinedTextField(
             value = server,
@@ -131,7 +155,7 @@ fun PairScreen(
         Button(
             onClick = { onPair(server, code, name) },
             enabled = !loading && server.isNotBlank() && code.isNotBlank(),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) {
             if (loading) {
                 CircularProgressIndicator(
@@ -165,5 +189,20 @@ fun PairScreen(
                 )
             }
         }
+    }
+}
+
+/** The four kinds in a row, as a first look at the map's vocabulary. Decorative. */
+@Composable
+private fun KindsStrip() {
+    val g = graphColors
+    androidx.compose.foundation.layout.Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.clearAndSetSemantics { },
+    ) {
+        NodeGlyph(org.positronicbrain.robbie.core.NodeShape.HEXAGON, org.positronicbrain.robbie.core.Outline.SOLID, g.evidence, androidx.compose.ui.res.painterResource(org.positronicbrain.robbie.phone.R.drawable.ic_lucide_mic), Modifier.size(40.dp), filled = true)
+        NodeGlyph(org.positronicbrain.robbie.core.NodeShape.ROUNDED_SQUARE, org.positronicbrain.robbie.core.Outline.SOLID, g.claim, androidx.compose.ui.res.painterResource(org.positronicbrain.robbie.phone.R.drawable.ic_lucide_quote), Modifier.size(40.dp), filled = true)
+        NodeGlyph(org.positronicbrain.robbie.core.NodeShape.DIAMOND, org.positronicbrain.robbie.core.Outline.SOLID, g.mission, androidx.compose.ui.res.painterResource(org.positronicbrain.robbie.phone.R.drawable.ic_lucide_flag), Modifier.size(40.dp), filled = true)
+        NodeGlyph(org.positronicbrain.robbie.core.NodeShape.CIRCLE, org.positronicbrain.robbie.core.Outline.SOLID, g.entity, androidx.compose.ui.res.painterResource(org.positronicbrain.robbie.phone.R.drawable.ic_lucide_user), Modifier.size(40.dp), filled = true)
     }
 }
