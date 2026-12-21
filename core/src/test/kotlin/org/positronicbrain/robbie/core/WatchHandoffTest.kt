@@ -1,0 +1,109 @@
+package org.positronicbrain.robbie.core
+
+import java.io.ByteArrayInputStream
+import java.io.File
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.positronicbrain.robbie.wearlink.WatchInbox
+import org.positronicbrain.robbie.wearlink.WatchNoteHeader
+import org.positronicbrain.robbie.wearlink.sha256Hex
+
+class WatchHandoffTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val dao = Dao()
+    private lateinit var inbox: WatchInbox
+    private val recordings get() = File(folder.root, "recordings")
+
+    private fun arrive(id: String, bytes: ByteArray = ByteArray(64) { 5 }): WatchNoteHeader {
+        val file = folder.newFile().apply { writeBytes(bytes) }
+        val header = WatchNoteHeader(
+            id = id, recordedAtEpochMs = 1_700_000_000_000, durationMs = 4_000,
+            mediaType = "audio/ogg", byteSize = bytes.size.toLong(), sha256 = sha256Hex(file),
+        )
+        inbox.receive(header, ByteArrayInputStream(bytes)) { false }
+        return header
+    }
+
+    private fun handoff(space: String?) =
+        WatchHandoff(inbox, recordings, dao) { space }
+
+    private fun setUp() { inbox = WatchInbox(File(folder.root, "inbox")) }
+
+    @Test
+    fun `a watch note becomes an ordinary outbox row`() = runTest {
+        setUp()
+        val header = arrive("handoff-aaaa-0001")
+
+        assertEquals(1, handoff("space-1").adopt())
+
+        val row = dao.rows.single()
+        assertEquals(header.id, row.id)
+        assertEquals("space-1", row.spaceId)
+        assertEquals(OutboxNote.STATE_PENDING, row.state)
+        assertEquals(header.sha256, row.contentHash)
+        assertEquals(header.recordedAtEpochMs, row.recordedAtEpochMs)
+        assertEquals(sha256Of(File(row.filePath)), row.contentHash)
+        assertTrue(inbox.waiting().isEmpty())
+    }
+
+    @Test
+    fun `without a known space the note stays safely in the inbox`() = runTest {
+        setUp()
+        arrive("handoff-aaaa-0002")
+
+        assertEquals(0, handoff(null).adopt())
+        assertTrue(dao.rows.isEmpty())
+        assertEquals(1, inbox.waiting().size)
+
+        assertEquals(1, handoff("space-1").adopt())
+        assertEquals(1, dao.rows.size)
+    }
+
+    @Test
+    fun `adopting twice queues once`() = runTest {
+        setUp()
+        arrive("handoff-aaaa-0003")
+        handoff("space-1").adopt()
+        handoff("space-1").adopt()
+        assertEquals(1, dao.rows.size)
+    }
+
+    @Test
+    fun `a retry after upload is recognised from the outbox`() = runTest {
+        setUp()
+        val header = arrive("handoff-aaaa-0004")
+        val h = handoff("space-1")
+        h.adopt()
+        dao.rows[0] = dao.rows[0].copy(state = OutboxNote.STATE_SENT)
+
+        assertTrue(h.isKnown(header.id))
+        val result = inbox.receive(header, ByteArrayInputStream(ByteArray(64) { 5 })) { runBlockingKnown(h, it) }
+        assertEquals(WatchInbox.Result.Duplicate, result)
+        assertFalse(inbox.has(header.id))
+    }
+
+    private fun runBlockingKnown(h: WatchHandoff, id: String) =
+        kotlinx.coroutines.runBlocking { h.isKnown(id) }
+
+    private class Dao : OutboxDao {
+        val rows = mutableListOf<OutboxNote>()
+        override suspend fun insert(note: OutboxNote) { rows += note }
+        override fun watchAll(): Flow<List<OutboxNote>> = flowOf(rows)
+        override suspend fun pending(): List<OutboxNote> = rows.filter { it.state == OutboxNote.STATE_PENDING }
+        override fun watchPendingCount(): Flow<Int> = flowOf(rows.size)
+        override suspend fun markSession(id: String, uploadId: String) = Unit
+        override suspend fun markProgress(id: String, sent: Long) = Unit
+        override suspend fun markSent(id: String, evidenceId: String) = Unit
+        override suspend fun markFailure(id: String, state: String, error: String) = Unit
+        override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
+        override suspend fun count(id: String): Int = rows.count { it.id == id }
+    }
+}

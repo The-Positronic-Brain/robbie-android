@@ -107,6 +107,10 @@ interface OutboxDao {
 
     @Query("DELETE FROM outbox_notes WHERE id = :id")
     suspend fun delete(id: String)
+
+    /** 1 if a note with this id was ever queued here (sent rows are kept), else 0. */
+    @Query("SELECT COUNT(*) FROM outbox_notes WHERE id = :id")
+    suspend fun count(id: String): Int
 }
 
 @Database(

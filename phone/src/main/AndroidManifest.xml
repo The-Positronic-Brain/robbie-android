@@ -57,5 +57,21 @@
             android:name=".audio.RecordingService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+
+        <!--
+          Voice notes handed over by the watch (ADR 0017). Woken by the Wearable Data Layer when
+          the watch opens a channel at this exact path, even if the app is not running.
+        -->
+        <service
+            android:name=".watch.WatchReceiverService"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="com.google.android.gms.wearable.CHANNEL_EVENT" />
+                <data
+                    android:host="*"
+                    android:path="/robbie/voice-note"
+                    android:scheme="wear" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

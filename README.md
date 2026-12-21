@@ -19,7 +19,8 @@ what an agent is told.
 :core    the wire client, the device credential, the outbox and sync. No UI, so it is
          testable on the JVM.
 :phone   the app: pair, record, queue, listen, correct, cite.
-:wear    not built yet — the Galaxy Watch app (ADR 0017).
+:wear    the Wear OS app: record on the wrist, hand the file to the phone.
+:wearlink the watch↔phone wire format and file queues (pure JVM, shared by :core and :wear).
 ```
 
 ## This phone has a credential of its own
@@ -358,3 +359,36 @@ the host machine is `http://10.0.2.2:8080`.
 This app lives apart from the Brain Server. Architecture decisions, the threat model and the API
 are in [https://github.com/The-Positronic-Brain/robbie](https://github.com/The-Positronic-Brain/robbie). `contract/openapi.json` is a pinned copy of the core's `docs/openapi.json`;
 refresh it deliberately when you adopt a newer core release.
+
+## Watch app
+
+`:wear` is a Wear OS app (Compose for Wear OS, minSdk 30: Galaxy Watch4 / Watch FE class) with
+one screen: a record/stop button, the elapsed time, and a line saying how many recordings are
+still waiting to reach the phone. Recording runs in a `microphone` foreground service, so it
+continues with the screen off, in the same OGG/Opus format as the phone recorder.
+
+**The watch never talks to the Brain Server and holds no credentials.** A finished recording
+sits in a queue directory on the watch and is sent to the paired phone over the Wearable Data
+Layer (`ChannelClient`, path `/robbie/voice-note`), found through the `robbie_phone_receiver`
+capability the phone app advertises. The file is deleted from the watch only after the phone
+acknowledges it (`/robbie/voice-note-ack`, after checking size and SHA-256). The note id is
+generated on the watch, so retries are idempotent: the phone recognises an id it already has,
+acknowledges it, and does not queue it twice. On the phone the note enters the normal outbox and
+is uploaded like any phone recording; if the phone is not paired yet it waits in a local inbox
+and is queued once a space is known. The upload contract has no field for the recording device,
+so notes from the watch are not marked as such on the server.
+
+Both apps must share the application id and signing key; debug builds use the debug key, so
+install both debug builds:
+
+```sh
+./gradlew :phone:assembleDebug :wear:assembleDebug
+adb install phone/build/outputs/apk/debug/phone-debug.apk
+# On the watch: Developer options → ADB debugging + Debug over Wi-Fi, then
+adb connect <watch-address:port>
+adb -s <watch-address:port> install wear/build/outputs/apk/debug/wear-debug.apk
+```
+
+**Status: built and unit-tested on the JVM only; not yet run on a watch.** The Data Layer
+transfer, the microphone service with the screen off, and the phone-side receiver have not been
+exercised on hardware.

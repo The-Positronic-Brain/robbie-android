@@ -246,6 +246,7 @@ class UploaderTest {
         override suspend fun markFailure(id: String, state: String, error: String) =
             update(id) { it.copy(state = state, attempts = it.attempts + 1, lastError = error) }
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
+        override suspend fun count(id: String): Int = rows.count { it.id == id }
     }
 }
 

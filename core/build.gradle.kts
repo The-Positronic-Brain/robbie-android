@@ -24,6 +24,7 @@ android {
 }
 
 dependencies {
+    implementation(project(":wearlink"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)

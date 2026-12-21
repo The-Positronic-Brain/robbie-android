@@ -9,7 +9,7 @@ android {
     compileSdk = 35
 
     defaultConfig {
-        // Shared with the Wear OS module when it lands: the Wearable Data Layer pairs apps by
+        // Shared with the Wear OS module (:wear): the Wearable Data Layer pairs apps by
         // application id and signing key, so these cannot diverge (ADR 0017).
         applicationId = "org.positronicbrain.robbie"
         minSdk = 29
@@ -35,6 +35,7 @@ android {
 
 dependencies {
     implementation(project(":core"))
+    implementation(project(":wearlink"))
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
@@ -43,6 +44,8 @@ dependencies {
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.room.runtime)
     implementation(libs.androidx.room.ktx)
+    implementation(libs.play.services.wearable)
+    implementation(libs.kotlinx.coroutines.play.services)
 
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.compose.ui)

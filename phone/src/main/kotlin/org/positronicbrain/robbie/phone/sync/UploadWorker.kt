@@ -30,6 +30,9 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         val uploader = app.uploader
 
         return try {
+            // Notes handed over by the watch join the outbox first, so this same drain sends
+            // them. If the space is not known yet they stay put and the next run tries again.
+            app.watchHandoff.adopt()
             val uploads = uploader.drain()
             /**
              * Recordings first, then the decisions about them.

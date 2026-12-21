@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!--
+      Advertises this phone to the watch app (ADR 0017). The watch looks for a reachable node
+      with this capability before handing a voice note over; the name must match
+      `WatchLink.CAPABILITY` in :wearlink.
+    -->
+    <string-array name="android_wear_capabilities">
+        <item>robbie_phone_receiver</item>
+    </string-array>
+</resources>

@@ -15,7 +15,10 @@ import org.positronicbrain.robbie.core.NoteCache
 import org.positronicbrain.robbie.core.Notification
 import org.positronicbrain.robbie.core.OutboxDatabase
 import org.positronicbrain.robbie.core.Uploader
+import org.positronicbrain.robbie.core.WatchHandoff
 import org.positronicbrain.robbie.phone.notify.Notifier
+import org.positronicbrain.robbie.wearlink.WatchInbox
+import java.io.File
 
 /**
  * What the app owns for its whole life.
@@ -100,6 +103,21 @@ class RobbieApp : Application() {
 
     /** What this phone remembers between connections (§17.1). */
     val cache: NoteCache by lazy { NoteCache(database.cache()) }
+
+    /** Where notes from the watch land first (ADR 0017); see [WatchHandoff]. */
+    val watchInbox: WatchInbox by lazy { WatchInbox(File(filesDir, "watch-inbox")).also { it.sweep() } }
+
+    /**
+     * Moves notes received from the watch into the outbox, the same one phone recordings use.
+     * The space is the one `/v1/me` or the last cached note names; null until the phone has
+     * been paired and has seen one, in which case the notes simply wait in the inbox.
+     */
+    val watchHandoff: WatchHandoff by lazy {
+        WatchHandoff(watchInbox, File(filesDir, "recordings"), database.outbox()) {
+            cache.notes().firstOrNull()?.spaceId
+                ?: runCatching { client()?.me()?.spaces?.firstOrNull()?.id }.getOrNull()
+        }
+    }
 
     override fun onCreate() {
         super.onCreate()
