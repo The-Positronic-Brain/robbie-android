@@ -2,45 +2,50 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -50,36 +55,73 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlinx.coroutines.launch
+import org.positronicbrain.robbie.core.AttentionItem
+import org.positronicbrain.robbie.core.AttentionKind
 import org.positronicbrain.robbie.core.AudioEvidence
+import org.positronicbrain.robbie.core.MissionListItem
+import org.positronicbrain.robbie.core.NodeShape
+import org.positronicbrain.robbie.core.NoteStage
+import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.attentionLabel
+import org.positronicbrain.robbie.core.homeHeadline
+import org.positronicbrain.robbie.core.homeSummary
+import org.positronicbrain.robbie.core.noteStage
+import org.positronicbrain.robbie.phone.R
 
 /**
- * Everything this phone has said, and the button that says more.
+ * The front page: say something, and see what the brain made of everything said so far.
  *
- * The list is grouped by day and the recorder sits above it, because the two questions someone
- * opens this app with are "record this now" and "what happened to the one I recorded". Search,
- * missions and review live on the server's own interfaces; a phone that tried to be all of
- * them would be worse at both of these.
+ * It borrows the belief map's visual language on purpose, so the two read as one product: a
+ * note is drawn as the map's evidence hexagon, a claim as its rounded square, a mission as its
+ * diamond, and a state is an outline — dotted for waiting, dashed for in progress, solid for
+ * settled — exactly as on the map. Colour repeats the shape, never replaces it.
+ *
+ * The one loud thing is the record control, docked at the bottom where a thumb already is.
+ * Everything above it is a quiet, ordered answer to "does anything need me", then "what did I
+ * say lately".
  */
 @Composable
 fun NotesScreen(
@@ -95,14 +137,19 @@ fun NotesScreen(
     onOpenReview: () -> Unit,
     onOpenKnown: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenGraph: () -> Unit,
+    onOpenMission: (MissionListItem) -> Unit,
     onWrite: () -> Unit,
     onDismissCommand: (PendingCommand) -> Unit,
     onOpenSettings: () -> Unit,
     onDismissMessage: () -> Unit,
 ) {
-    var title by remember { mutableStateOf("") }
-    var diarize by remember { mutableStateOf(false) }
+    var title by rememberSaveable { mutableStateOf("") }
+    var diarize by rememberSaveable { mutableStateOf(false) }
     val snackbar = remember { SnackbarHostState() }
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val motion = rememberMotionEnabled()
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -111,175 +158,168 @@ fun NotesScreen(
         }
     }
 
+    val summary = remember(
+        state.notes, state.queued, state.queuedCommands, state.review, state.unreadCount,
+        state.missions,
+    ) {
+        homeSummary(
+            notes = state.notes,
+            queued = state.queued,
+            commands = state.queuedCommands,
+            review = state.review,
+            unread = state.unreadCount,
+            missions = state.missions,
+        )
+    }
+
+    val waiting = state.queued.filter { it.state != OutboxNote.STATE_SENT }
+    val waitingCommands = state.queuedCommands.filter { it.state != PendingCommand.STATE_SENT }
+    val missions = state.missions.filter { it.state != "done" && it.state != "archived" }
+
+    // Fixed item indices the attention rows scroll to. Header, attention, shortcuts, missions,
+    // then "on this phone".
+    val phoneSectionIndex = 3 + (if (missions.isNotEmpty()) 1 else 0)
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = {
-            TopAppBar(
-                title = { Text("Voice notes") },
-                actions = {
-                    // A written note, for when speaking is not an option (§17.3).
-                    IconButton(onClick = onWrite) {
-                        Icon(Icons.Filled.Edit, contentDescription = "Write a note")
-                    }
-                    // The review queue: claims waiting on this person (§3.4).
-                    IconButton(onClick = onOpenReview) {
-                        Icon(Icons.Filled.CheckCircle, contentDescription = "Review")
-                    }
-                    // What the brain believes, and where to take something back (§3.4).
-                    IconButton(onClick = onOpenSearch) {
-                        Icon(Icons.Filled.Search, contentDescription = "Search")
-                    }
-                    IconButton(onClick = onOpenKnown) {
-                        Icon(Icons.Filled.Info, contentDescription = "What I know")
-                    }
-                    IconButton(onClick = onOpenInbox) {
-                        BadgedBox(
-                            badge = {
-                                // Only when there is something. A badge showing "0" is a
-                                // permanent nag about nothing.
-                                if (state.unreadCount > 0) {
-                                    Badge { Text(state.unreadCount.coerceAtMost(99).toString()) }
-                                }
-                            },
-                        ) {
-                            Icon(Icons.Filled.Notifications, contentDescription = "Inbox")
-                        }
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "Settings")
-                    }
-                },
-            )
-        },
-    ) { padding ->
-        Column(modifier = Modifier.padding(padding).fillMaxSize()) {
-            Recorder(
+        containerColor = MaterialTheme.colorScheme.background,
+        bottomBar = {
+            CaptureDock(
                 recording = recording,
                 elapsedMs = elapsedMs,
                 amplitude = amplitude,
+                motion = motion,
                 title = title,
                 onTitleChange = { title = it },
                 diarize = diarize,
                 onDiarizeChange = { diarize = it },
                 onToggle = {
                     onToggleRecording(title, diarize)
-                    if (recording) title = ""
+                    if (recording) {
+                        title = ""
+                        diarize = false
+                    }
                 },
+                onWrite = onWrite,
+                onOpenSearch = onOpenSearch,
             )
-
-            state.error?.let {
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-                    shape = RoundedCornerShape(8.dp),
-                ) {
-                    Text(
-                        it,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.padding(12.dp),
+        },
+    ) { padding ->
+        /*
+         * Pull down to ask the server what it has.
+         *
+         * A transcript arrives from a worker completing a job, which is not a change this app
+         * is subscribed to, so the gesture people already reach for is the honest way to close
+         * the gap. It says "ask again", which is exactly what it does.
+         */
+        PullToRefreshBox(
+            isRefreshing = state.refreshing,
+            onRefresh = onRefresh,
+            modifier = Modifier.padding(padding).fillMaxSize(),
+        ) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 24.dp),
+            ) {
+                item(key = "header") {
+                    HomeHeader(
+                        headline = homeHeadline(summary),
+                        unread = state.unreadCount,
+                        error = state.error,
+                        stale = state.fromCache && state.notes.isNotEmpty(),
+                        onOpenInbox = onOpenInbox,
+                        onOpenSettings = onOpenSettings,
                     )
                 }
-            }
 
-            // §17.3 — "mostrar claramente que el contexto puede estar obsoleto". A list that is
-            // out of date and does not say so is worse than an empty one, because it looks
-            // current.
-            if (state.fromCache && state.notes.isNotEmpty()) {
-                Text(
-                    "Showing what this phone remembers. Pull down when you have a connection.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                )
-            }
+                item(key = "attention") {
+                    NeedsYou(
+                        attention = summary.attention,
+                        reviewKnown = summary.proposals != null,
+                        onOpen = { item ->
+                            when (item.kind) {
+                                AttentionKind.IN_DOUBT, AttentionKind.PROPOSALS -> onOpenReview()
+                                AttentionKind.UNREAD -> onOpenInbox()
+                                AttentionKind.FAILED_NOTES ->
+                                    state.notes.firstOrNull {
+                                        noteStage(it.ingestState) == NoteStage.FAILED
+                                    }?.let { onOpen(it.id) }
+                                AttentionKind.REFUSED, AttentionKind.WAITING_TO_SEND ->
+                                    scope.launch { listState.animateScrollToItem(phoneSectionIndex) }
+                            }
+                        },
+                        onOpenReview = onOpenReview,
+                    )
+                }
 
-            /*
-             * Pull down to ask the server what it has.
-             *
-             * A transcript arrives from a worker completing a job, which is not a change this
-             * app is subscribed to — so there is a real gap between a transcript existing and
-             * this screen knowing about it, and the gesture people already reach for is the
-             * honest way to close it. It says "ask again", which is exactly what it does.
-             */
-            PullToRefreshBox(
-                isRefreshing = state.refreshing,
-                onRefresh = onRefresh,
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(bottom = 32.dp),
-                ) {
-                    // Queued first, and always visible. A note recorded offline is the one whose
-                    // status the person most wants, and burying it under sent notes would answer
-                    // the wrong question.
-                    val waiting = state.queued.filter { it.state != OutboxNote.STATE_SENT }
-                    if (waiting.isNotEmpty()) {
-                        item { SectionLabel("On this phone — ${waiting.size} waiting to send") }
-                        items(waiting, key = { it.id }) { note ->
-                            QueuedRow(note = note, onDiscard = { onDiscard(note) })
-                        }
+                item(key = "shortcuts") {
+                    Shortcuts(onOpenKnown = onOpenKnown, onOpenGraph = onOpenGraph)
+                }
+
+                if (missions.isNotEmpty()) {
+                    item(key = "missions") {
+                        Missions(missions = missions, onOpen = onOpenMission)
                     }
+                }
 
-                    /*
-                     * Decisions still on this phone (§17.3).
-                     *
-                     * Shown, and shown separately from recordings, because they are a different
-                     * promise: the recording is safe, and this is a correction or a citation
-                     * that the brain has not been told about yet. Someone who fixed a transcript
-                     * in a basement should be able to see that it is still here.
-                     */
-                    val waitingCommands = state.queuedCommands.filter {
-                        it.state != PendingCommand.STATE_SENT
+                // Always present (possibly empty), so the index the attention rows scroll to is
+                // stable.
+                item(key = "phone-section") {
+                    if (waiting.isNotEmpty() || waitingCommands.isNotEmpty()) {
+                        SectionTitle("On this phone", trailing = "${waiting.size + waitingCommands.size}")
                     }
-                    if (waitingCommands.isNotEmpty()) {
-                        val refused = waitingCommands.count {
-                            it.state == PendingCommand.STATE_REFUSED
-                        }
-                        val pendingCount = waitingCommands.size - refused
-                        item {
-                            SectionLabel(
-                                when {
-                                    refused == 0 -> "Decisions waiting to send — $pendingCount"
-                                    pendingCount == 0 -> "Refused by the brain — $refused"
-                                    else -> "Decisions — $pendingCount waiting, $refused refused"
-                                },
-                            )
-                        }
-                        items(waitingCommands, key = { it.clientCommandId }) { pending ->
-                            PendingCommandRow(pending, onDismiss = { onDismissCommand(pending) })
-                        }
-                    }
+                }
+                // Queued first, and always visible. A note recorded offline (or on the watch,
+                // which hands over through this same queue) is the one whose status the person
+                // most wants.
+                items(waiting, key = { "q-${it.id}" }) { note ->
+                    QueuedRow(note = note, onDiscard = { onDiscard(note) })
+                }
+                // Decisions still on this phone (§17.3): a different promise from recordings,
+                // so shown apart from them.
+                items(waitingCommands, key = { "c-${it.clientCommandId}" }) { pending ->
+                    PendingCommandRow(pending, onDismiss = { onDismissCommand(pending) })
+                }
 
-                    if (state.notes.isNotEmpty()) {
-                        // Grouped by day. A flat list of forty notes all labelled with a
-                        // timestamp is a list nobody scans; "Today" and "Yesterday" are how
-                        // people actually remember when they said something.
+                item(key = "notes-title") {
+                    SectionTitle(
+                        "Notes",
+                        trailing = if (summary.transcribing > 0) {
+                            "${summary.transcribing} in progress"
+                        } else {
+                            null
+                        },
+                    )
+                }
+
+                when {
+                    state.notes.isNotEmpty() -> {
+                        // Grouped by day on a single spine: "Today" and "Yesterday" are how
+                        // people remember when they said something.
                         var lastDay: String? = null
-                        state.notes.forEach { note ->
+                        state.notes.forEachIndexed { index, note ->
                             val day = dayLabel(note.occurredAt ?: note.createdAt)
                             if (day != lastDay) {
                                 lastDay = day
-                                item(key = "day-$day-${note.id}") { SectionLabel(day) }
+                                item(key = "day-$day-${note.id}") {
+                                    DayMarker(day, first = index == 0)
+                                }
                             }
                             item(key = note.id) {
-                                NoteRow(note = note, onClick = { onOpen(note.id) })
+                                NoteRow(
+                                    note = note,
+                                    last = index == state.notes.lastIndex,
+                                    onClick = { onOpen(note.id) },
+                                )
                             }
                         }
-                    } else if (waiting.isEmpty()) {
-                        item {
-                            EmptyState(
-                                title = "Nothing here yet",
-                                detail = if (state.fromCache) {
-                                    "This phone has not reached the server. Pull down to try again."
-                                } else {
-                                    "Hold the button above and say something. It is saved on this " +
-                                        "phone first, and sent when there is a connection."
-                                },
-                            )
-                        }
+                    }
+                    !state.settled && !state.fromCache && waiting.isEmpty() -> {
+                        item(key = "loading") { NotesLoading() }
+                    }
+                    waiting.isEmpty() -> {
+                        item(key = "empty") { NotesEmpty(offline = state.fromCache || state.error != null) }
                     }
                 }
             }
@@ -287,208 +327,829 @@ fun NotesScreen(
     }
 }
 
-/**
- * The record control.
- *
- * A single large circle that becomes a square while recording, rather than a mic icon that
- * becomes a stop icon. Two reasons: it is the one thing on this screen a person presses
- * without looking, so it wants to be large and unmistakable from the corner of an eye; and the
- * shape change reads at a glance from further away than any glyph does.
- *
- * The ring around it follows the microphone's actual level. That is not decoration either — it
- * is the only honest answer to "is this thing hearing me", which is the question that makes
- * people re-record a note they already recorded fine.
- */
+/** False when the person has turned animations off (Settings → Accessibility → Remove animations). */
 @Composable
-private fun Recorder(
-    recording: Boolean,
-    elapsedMs: Long,
-    amplitude: Int,
-    title: String,
-    onTitleChange: (String) -> Unit,
-    diarize: Boolean,
-    onDiarizeChange: (Boolean) -> Unit,
-    onToggle: () -> Unit,
+fun rememberMotionEnabled(): Boolean {
+    val context = LocalContext.current
+    return remember {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f,
+        ) > 0f
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Header
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun HomeHeader(
+    headline: String,
+    unread: Int,
+    error: String?,
+    stale: Boolean,
+    onOpenInbox: () -> Unit,
+    onOpenSettings: () -> Unit,
 ) {
-    val live = recordingColor
-    val idle = MaterialTheme.colorScheme.primary
-    val buttonColor by animateColorAsState(if (recording) live else idle, label = "record-color")
-    val corner by animateDpAsState(if (recording) 18.dp else 36.dp, label = "record-shape")
-
-    // MediaRecorder reports 0..32767. The square root keeps a quiet voice visible without a
-    // loud one pinning the ring at its maximum.
-    val level = (kotlin.math.sqrt(amplitude.coerceAtLeast(0).toFloat()) / 181f).coerceIn(0f, 1f)
-    val ring by animateFloatAsState(if (recording) 0.25f + level * 0.75f else 0f, label = "level")
-
-    val pulse = rememberInfiniteTransition(label = "pulse")
-    val pulseAlpha by pulse.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900), RepeatMode.Reverse),
-        label = "pulse-alpha",
-    )
-
     Column(
-        modifier = Modifier.fillMaxWidth().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 8.dp, top = 8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Box(contentAlignment = Alignment.Center, modifier = Modifier.size(88.dp)) {
-                // The level ring: a circle behind the button that grows with the input.
-                Box(
-                    modifier = Modifier
-                        .size((60 + 28 * ring).dp)
-                        .clip(CircleShape)
-                        .background(live.copy(alpha = 0.18f * ring)),
-                )
-                Box(
-                    modifier = Modifier
-                        .size(72.dp)
-                        .clip(RoundedCornerShape(corner))
-                        .background(buttonColor)
-                        .semantics {
-                            contentDescription =
-                                if (recording) "Stop recording" else "Start recording"
-                        },
-                    contentAlignment = Alignment.Center,
+            BrandMark(Modifier.size(30.dp))
+            Spacer(Modifier.width(10.dp))
+            Text(
+                "Robbie",
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.Black,
+                    fontSize = 30.sp,
+                    letterSpacing = (-0.8).sp,
+                ),
+                modifier = Modifier.weight(1f).semantics { heading() },
+            )
+            IconButton(onClick = onOpenInbox) {
+                BadgedBox(
+                    badge = {
+                        // Only when there is something. A badge showing "0" is a permanent nag
+                        // about nothing.
+                        if (unread > 0) Badge { Text(unread.coerceAtMost(99).toString()) }
+                    },
                 ) {
-                    TextButton(onClick = onToggle) {
-                        Text(
-                            if (recording) "Stop" else "Record",
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
+                    Icon(
+                        painterResource(R.drawable.ic_lucide_bell),
+                        contentDescription = if (unread > 0) "Inbox, $unread unread" else "Inbox",
+                        modifier = Modifier.size(22.dp),
+                    )
                 }
             }
-            Spacer(Modifier.size(16.dp))
-            Column {
+            LucideButton(R.drawable.ic_lucide_settings_2, "Settings", onOpenSettings)
+        }
+
+        Text(
+            headline,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Normal,
+                lineHeight = 28.sp,
+            ),
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .padding(top = 14.dp, end = 12.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+        )
+
+        // §17.3: a list that is out of date and does not say so looks current.
+        if (stale) {
+            Text(
+                "Showing what this phone remembers. Pull down when you have a connection.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 6.dp, end = 12.dp),
+            )
+        }
+        error?.let {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp, end = 12.dp),
+            ) {
                 Text(
-                    formatDuration(elapsedMs),
-                    style = MaterialTheme.typography.headlineSmall,
-                    color = if (recording) live else Color.Unspecified,
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    modifier = Modifier.padding(12.dp),
                 )
-                if (recording) {
-                    Text(
-                        "Recording",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = live,
-                        modifier = Modifier.alpha(pulseAlpha),
+            }
+        }
+    }
+}
+
+@Composable
+private fun LucideButton(icon: Int, label: String, onClick: () -> Unit) {
+    IconButton(onClick = onClick) {
+        Icon(painterResource(icon), contentDescription = label, modifier = Modifier.size(22.dp))
+    }
+}
+
+/**
+ * The product's mark, drawn from the map's own vocabulary: a note (hexagon) supporting a claim
+ * (rounded square) about someone (circle). Decorative, so hidden from TalkBack.
+ */
+@Composable
+private fun BrandMark(modifier: Modifier) {
+    val g = graphColors
+    val line = MaterialTheme.colorScheme.outline
+    Canvas(modifier.clearAndSetSemantics { }) {
+        val w = size.width
+        val r = w * 0.17f
+        val a = Offset(w * 0.22f, w * 0.74f)
+        val b = Offset(w * 0.52f, w * 0.26f)
+        val c = Offset(w * 0.82f, w * 0.70f)
+        drawLine(line, a, b, strokeWidth = w * 0.05f, cap = StrokeCap.Round)
+        drawLine(line, b, c, strokeWidth = w * 0.05f, cap = StrokeCap.Round)
+        drawPath(nodePath(NodeShape.HEXAGON, a, r), g.evidence)
+        drawPath(nodePath(NodeShape.ROUNDED_SQUARE, b, r), g.claim)
+        drawPath(nodePath(NodeShape.CIRCLE, c, r), g.entity)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Needs you
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun NeedsYou(
+    attention: List<AttentionItem>,
+    reviewKnown: Boolean,
+    onOpen: (AttentionItem) -> Unit,
+    onOpenReview: () -> Unit,
+) {
+    Column(Modifier.padding(horizontal = 16.dp).padding(top = 20.dp)) {
+        Surface(
+            shape = RoundedCornerShape(22.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth().animateContentSize(),
+        ) {
+            Column(Modifier.padding(vertical = 6.dp)) {
+                when {
+                    attention.isNotEmpty() -> attention.forEach { item ->
+                        AttentionRow(item, onClick = { onOpen(item) })
+                    }
+                    reviewKnown -> CalmRow(
+                        glyph = R.drawable.ic_lucide_check,
+                        text = "Nothing waiting for review",
+                        detail = "New proposals from your notes will show up here.",
+                        onClick = null,
+                    )
+                    else -> CalmRow(
+                        glyph = R.drawable.ic_lucide_quote,
+                        text = "Review queue",
+                        detail = "Not checked yet. Open it to see what is waiting.",
+                        onClick = onOpenReview,
                     )
                 }
             }
         }
+    }
+}
 
-        OutlinedTextField(
-            value = title,
-            onValueChange = onTitleChange,
-            label = { Text("What is this about? (optional)") },
-            singleLine = true,
-            enabled = !recording,
-            modifier = Modifier.fillMaxWidth(),
+/** How each kind of attention is drawn: the map's shape for what it is about, and its colour. */
+private data class AttentionLook(val shape: NodeShape, val outline: Outline, val icon: Int)
+
+private fun lookOf(kind: AttentionKind): AttentionLook = when (kind) {
+    AttentionKind.IN_DOUBT ->
+        AttentionLook(NodeShape.ROUNDED_SQUARE, Outline.SOLID, R.drawable.ic_lucide_triangle_alert)
+    AttentionKind.PROPOSALS ->
+        AttentionLook(NodeShape.ROUNDED_SQUARE, Outline.DASHED, R.drawable.ic_lucide_quote)
+    AttentionKind.REFUSED -> AttentionLook(NodeShape.CIRCLE, Outline.SOLID, R.drawable.ic_lucide_ban)
+    AttentionKind.UNREAD -> AttentionLook(NodeShape.CIRCLE, Outline.SOLID, R.drawable.ic_lucide_bell)
+    AttentionKind.FAILED_NOTES ->
+        AttentionLook(NodeShape.HEXAGON, Outline.SOLID, R.drawable.ic_lucide_file_x)
+    AttentionKind.WAITING_TO_SEND ->
+        AttentionLook(NodeShape.HEXAGON, Outline.DOTTED, R.drawable.ic_lucide_cloud_upload)
+}
+
+@Composable
+private fun attentionColor(kind: AttentionKind): Color {
+    val g = graphColors
+    return when (kind) {
+        AttentionKind.IN_DOUBT -> g.warning
+        AttentionKind.PROPOSALS -> g.claim
+        AttentionKind.REFUSED, AttentionKind.FAILED_NOTES -> g.danger
+        AttentionKind.UNREAD -> MaterialTheme.colorScheme.secondary
+        AttentionKind.WAITING_TO_SEND -> g.evidence
+    }
+}
+
+private fun destinationOf(kind: AttentionKind): String = when (kind) {
+    AttentionKind.IN_DOUBT, AttentionKind.PROPOSALS -> "Opens review"
+    AttentionKind.UNREAD -> "Opens the inbox"
+    AttentionKind.FAILED_NOTES -> "Opens the note"
+    AttentionKind.REFUSED, AttentionKind.WAITING_TO_SEND -> "Shows what is on this phone"
+}
+
+@Composable
+private fun AttentionRow(item: AttentionItem, onClick: () -> Unit) {
+    val look = lookOf(item.kind)
+    val color = attentionColor(item.kind)
+    val words = attentionLabel(item).removePrefix("${item.count} ")
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .clickable(onClickLabel = destinationOf(item.kind), role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = attentionLabel(item) + ". " + destinationOf(item.kind)
+                role = Role.Button
+            }
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        NodeGlyph(look.shape, look.outline, color, painterResource(look.icon), Modifier.size(40.dp))
+        Spacer(Modifier.width(14.dp))
+        Text(
+            item.count.toString(),
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            color = color,
+            modifier = Modifier.widthIn(min = 28.dp),
         )
+        Spacer(Modifier.width(8.dp))
+        Text(
+            words,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f),
+        )
+        Icon(
+            painterResource(R.drawable.ic_lucide_chevron_right),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
 
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = diarize, onCheckedChange = onDiarizeChange, enabled = !recording)
-            // Off by default: it roughly doubles the work on the server and most notes are one
-            // voice (ADR 0018).
-            Text("More than one person", style = MaterialTheme.typography.bodyMedium)
+@Composable
+private fun CalmRow(glyph: Int, text: String, detail: String, onClick: (() -> Unit)?) {
+    val color = graphColors.evidence
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 60.dp)
+            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    ) {
+        NodeGlyph(
+            NodeShape.CIRCLE,
+            if (onClick != null) Outline.DASHED else Outline.SOLID,
+            if (onClick != null) graphColors.claim else color,
+            painterResource(glyph),
+            Modifier.size(40.dp),
+        )
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(text, style = MaterialTheme.typography.titleMedium)
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
+        if (onClick != null) {
+            Icon(
+                painterResource(R.drawable.ic_lucide_chevron_right),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+/**
+ * A node as the map draws it: a tinted silhouette, an outline in the state's stroke, and the
+ * kind's icon. Decorative here, since every row that uses it says the same thing in words.
+ */
+@Composable
+private fun NodeGlyph(
+    shape: NodeShape,
+    outline: Outline,
+    color: Color,
+    icon: Painter,
+    modifier: Modifier,
+    filled: Boolean = false,
+    onFilled: Color = Color.White,
+) {
+    Canvas(modifier.clearAndSetSemantics { }) {
+        val c = center
+        val r = size.minDimension * 0.40f
+        val d = density
+        drawPath(nodePath(shape, c, r), color.copy(alpha = if (filled) 1f else 0.14f))
+        drawPath(
+            nodePath(shape, c, r),
+            color,
+            style = Stroke(1.6f * d, pathEffect = outlineEffect(outline, d), cap = StrokeCap.Round),
+        )
+        drawIcon(icon, c, r * 1.0f, if (filled) onFilled else color)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Shortcuts and missions
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun Shortcuts(onOpenKnown: () -> Unit, onOpenGraph: () -> Unit) {
+    val g = graphColors
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp),
+    ) {
+        Shortcut(
+            label = "What I know",
+            detail = "Accepted claims",
+            icon = R.drawable.ic_lucide_book_open,
+            color = g.claim,
+            onClick = onOpenKnown,
+            modifier = Modifier.weight(1f),
+        )
+        Shortcut(
+            label = "Belief map",
+            detail = "How it connects",
+            icon = R.drawable.ic_lucide_share_2,
+            color = g.entity,
+            onClick = onOpenGraph,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun Shortcut(
+    label: String,
+    detail: String,
+    icon: Int,
+    color: Color,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(color.copy(alpha = 0.10f))
+            .clickable(role = Role.Button, onClick = onClick)
+            .heightIn(min = 64.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        Icon(painterResource(icon), contentDescription = null, tint = color, modifier = Modifier.size(22.dp))
+        Spacer(Modifier.width(10.dp))
+        Column {
+            Text(
+                label,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                detail,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) -> Unit) {
+    val g = graphColors
+    val flag = painterResource(R.drawable.ic_lucide_flag)
+    Column(Modifier.padding(top = 8.dp)) {
+        SectionTitle("Missions", trailing = "${missions.size}")
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(missions, key = { it.id }) { mission ->
+                val blocked = mission.state == "blocked"
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(
+                            1.dp,
+                            if (blocked) g.warning else MaterialTheme.colorScheme.outlineVariant,
+                            RoundedCornerShape(14.dp),
+                        )
+                        .clickable(
+                            onClickLabel = "Find what was said about it",
+                            role = Role.Button,
+                        ) { onOpen(mission) }
+                        .semantics {
+                            stateDescription = missionStateLabel(mission.state)
+                        }
+                        .heightIn(min = 52.dp)
+                        .widthIn(max = 240.dp)
+                        .padding(start = 8.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
+                ) {
+                    NodeGlyph(
+                        NodeShape.DIAMOND,
+                        if (mission.state == "draft") Outline.DASHED else Outline.SOLID,
+                        if (blocked) g.warning else g.mission,
+                        flag,
+                        Modifier.size(32.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(
+                            mission.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            missionStateLabel(mission.state),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (blocked) g.warning else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun missionStateLabel(state: String): String = when (state) {
+    "draft" -> "Draft"
+    "active" -> "Active"
+    "blocked" -> "Blocked"
+    "review" -> "In review"
+    else -> state.replaceFirstChar { it.uppercase() }
+}
+
+@Composable
+private fun SectionTitle(text: String, trailing: String? = null) {
+    Row(
+        verticalAlignment = Alignment.Bottom,
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 8.dp),
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.titleLarge.copy(
+                fontWeight = FontWeight.Bold,
+                letterSpacing = (-0.3).sp,
+            ),
+            modifier = Modifier.semantics { heading() },
+        )
+        if (trailing != null) {
+            Spacer(Modifier.width(10.dp))
+            Text(
+                trailing,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(bottom = 2.dp),
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The notes spine
+// ---------------------------------------------------------------------------------------------
+
+private val SPINE_WIDTH = 56.dp
+private val SPINE_NODE_Y = 30.dp
+
+@Composable
+private fun DayMarker(day: String, first: Boolean) {
+    val line = MaterialTheme.colorScheme.outlineVariant
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 16.dp, end = 20.dp),
+    ) {
+        Canvas(Modifier.width(SPINE_WIDTH).fillMaxHeight().clearAndSetSemantics { }) {
+            val x = size.width / 2
+            val d = density
+            if (!first) drawLine(line, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f * d)
+            drawLine(line, Offset(x, size.height / 2), Offset(x, size.height), strokeWidth = 2f * d)
+            drawCircle(line, radius = 4f * d, center = Offset(x, size.height / 2))
+        }
+        Text(
+            day,
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(vertical = 10.dp).semantics { heading() },
+        )
+    }
+}
+
+@Composable
+private fun stageColor(stage: NoteStage): Color {
+    val g = graphColors
+    return when (stage) {
+        NoteStage.READY -> g.evidence
+        NoteStage.TRANSCRIBING -> g.claim
+        NoteStage.WAITING -> MaterialTheme.colorScheme.onSurfaceVariant
+        NoteStage.FAILED -> g.danger
+    }
+}
+
+/**
+ * One note on the spine: the map's evidence hexagon, whose outline says where it is — dotted
+ * while it waits, dashed while it is transcribed, solid once it can be read. A ring in Memory
+ * Gold marks a transcript a person corrected, the one place gold appears on this screen.
+ */
+@Composable
+private fun NoteRow(note: AudioEvidence, last: Boolean, onClick: () -> Unit) {
+    val stage = noteStage(note.ingestState)
+    val color = stageColor(stage)
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val gold = humanAuthorityColor
+    val corrected = note.transcriptEditedAt != null
+    val icon = painterResource(
+        if (stage == NoteStage.FAILED) R.drawable.ic_lucide_file_x else R.drawable.ic_lucide_audio_lines,
+    )
+    val outline = when (stage) {
+        NoteStage.WAITING -> Outline.DOTTED
+        NoteStage.TRANSCRIBING -> Outline.DASHED
+        else -> Outline.SOLID
+    }
+    val onNode = graphColors.onNode
+    val title = note.title ?: "Untitled note"
+    val time = timeLabel(note.occurredAt ?: note.createdAt)
+    val duration = formatDuration(note.durationMs ?: 0)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clickable(onClickLabel = "Open note", role = Role.Button, onClick = onClick)
+            .padding(start = 16.dp, end = 20.dp),
+    ) {
+        Canvas(Modifier.width(SPINE_WIDTH).fillMaxHeight().clearAndSetSemantics { }) {
+            val d = density
+            val x = size.width / 2
+            val y = SPINE_NODE_Y.toPx()
+            val r = 15f * d
+            drawLine(line, Offset(x, 0f), Offset(x, y), strokeWidth = 2f * d)
+            if (!last) drawLine(line, Offset(x, y), Offset(x, size.height), strokeWidth = 2f * d)
+            val c = Offset(x, y)
+            val solid = stage == NoteStage.READY || stage == NoteStage.FAILED
+            // Background disc so the spine does not show through a hollow node.
+            drawPath(nodePath(NodeShape.HEXAGON, c, r), if (solid) color else Color.Transparent)
+            if (!solid) {
+                drawPath(nodePath(NodeShape.HEXAGON, c, r), color.copy(alpha = 0.12f))
+            }
+            drawPath(
+                nodePath(NodeShape.HEXAGON, c, r),
+                color,
+                style = Stroke(1.8f * d, pathEffect = outlineEffect(outline, d), cap = StrokeCap.Round),
+            )
+            drawIcon(icon, c, r * 1.05f, if (solid) onNode else color)
+            if (corrected) {
+                drawRing(NodeShape.HEXAGON, c, r, 4f * d, gold, 2f * d, null)
+            }
+        }
+        Column(
+            Modifier.weight(1f).padding(top = 12.dp, bottom = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(
+                    title,
+                    style = MaterialTheme.typography.titleMedium,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    time,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 3.dp),
+                )
+            }
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    duration,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                // "Transcribed" is the normal case and the solid hexagon already says it; the
+                // words are kept for the states that are news.
+                if (stage != NoteStage.READY) Text(
+                    stateLabel(note.ingestState),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (stage == NoteStage.WAITING) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        color
+                    },
+                )
+                if ((note.speakerCount ?: 0) > 1) Tag("${note.speakerCount} voices")
+                // Someone has been through this transcript: what a person agrees was said.
+                if (corrected) Tag("Corrected", gold)
+                // Recorded as a conversation, transcribed as one voice.
+                if (note.diarizationUnavailable) Tag("One voice only")
+            }
+            note.ingestError?.let {
+                Text(
+                    it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Tag(label: String, color: Color? = null) {
+    val c = color ?: MaterialTheme.colorScheme.onSurfaceVariant
+    Text(
+        label,
+        style = MaterialTheme.typography.labelMedium,
+        color = c,
+        modifier = Modifier
+            .border(1.dp, c.copy(alpha = 0.5f), RoundedCornerShape(6.dp))
+            .padding(horizontal = 6.dp, vertical = 1.dp),
+    )
+}
+
+/** Asking the server for the first time: placeholder nodes on the spine, not a blank page. */
+@Composable
+private fun NotesLoading() {
+    val line = MaterialTheme.colorScheme.outlineVariant
+    val block = MaterialTheme.colorScheme.surfaceVariant
+    Column(
+        Modifier
+            .padding(start = 16.dp, end = 20.dp)
+            .semantics { contentDescription = "Loading your notes" },
+    ) {
+        repeat(3) { i ->
+            Row(Modifier.fillMaxWidth().height(72.dp)) {
+                Canvas(Modifier.width(SPINE_WIDTH).fillMaxHeight()) {
+                    val d = density
+                    val x = size.width / 2
+                    val y = SPINE_NODE_Y.toPx()
+                    drawLine(line, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f * d)
+                    drawPath(
+                        nodePath(NodeShape.HEXAGON, Offset(x, y), 15f * d),
+                        line,
+                        style = Stroke(1.8f * d, pathEffect = outlineEffect(Outline.DOTTED, d)),
+                    )
+                }
+                Column(Modifier.padding(top = 16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Box(
+                        Modifier.width((180 - i * 30).dp).height(14.dp)
+                            .clip(RoundedCornerShape(7.dp)).background(block),
+                    )
+                    Box(
+                        Modifier.width(90.dp).height(10.dp)
+                            .clip(RoundedCornerShape(5.dp)).background(block),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** No notes yet: the spine starts here, and points at the button that adds to it. */
+@Composable
+private fun NotesEmpty(offline: Boolean) {
+    val g = graphColors
+    val icon = painterResource(R.drawable.ic_lucide_mic)
+    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 20.dp, top = 4.dp)) {
+        Canvas(Modifier.width(SPINE_WIDTH).height(120.dp).clearAndSetSemantics { }) {
+            val d = density
+            val x = size.width / 2
+            val c = Offset(x, SPINE_NODE_Y.toPx())
+            drawPath(nodePath(NodeShape.HEXAGON, c, 15f * d), g.evidence.copy(alpha = 0.12f))
+            drawPath(
+                nodePath(NodeShape.HEXAGON, c, 15f * d),
+                g.evidence,
+                style = Stroke(1.8f * d, pathEffect = outlineEffect(Outline.DOTTED, d)),
+            )
+            drawIcon(icon, c, 15f * d, g.evidence)
+            drawLine(
+                g.evidence.copy(alpha = 0.5f),
+                Offset(x, c.y + 22f * d),
+                Offset(x, size.height),
+                strokeWidth = 2f * d,
+                pathEffect = outlineEffect(Outline.DOTTED, d),
+                cap = StrokeCap.Round,
+            )
+        }
+        Column(Modifier.padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                if (offline) "Nothing to show yet" else "Your first note starts here",
+                style = MaterialTheme.typography.titleMedium,
+            )
+            Text(
+                if (offline) {
+                    "This phone has not reached the server. Pull down to try again; " +
+                        "you can still record now."
+                } else {
+                    "Tap the record button below and say something. It is saved on this " +
+                        "phone first, and sent when there is a connection."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// On this phone
+// ---------------------------------------------------------------------------------------------
+
+@Composable
+private fun PhoneRow(
+    glyph: Int,
+    outline: Outline,
+    color: Color,
+    content: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+            .padding(12.dp),
+    ) {
+        NodeGlyph(NodeShape.HEXAGON, outline, color, painterResource(glyph), Modifier.size(36.dp))
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) { content() }
     }
 }
 
 @Composable
 private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit) {
-    Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    note.title ?: "Untitled note",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
-                )
-                if (note.state == OutboxNote.STATE_REFUSED) {
-                    IconButton(onClick = onDiscard) {
-                        Icon(Icons.Filled.Delete, contentDescription = "Discard this recording")
-                    }
-                }
-            }
-            Text(
-                "${formatDuration(note.durationMs)} · ${describe(note)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+    val refused = note.state == OutboxNote.STATE_REFUSED
+    val g = graphColors
+    PhoneRow(
+        glyph = if (refused) R.drawable.ic_lucide_ban else R.drawable.ic_lucide_cloud_upload,
+        outline = if (refused) Outline.SOLID else Outline.DOTTED,
+        color = if (refused) g.danger else g.evidence,
+    ) {
+        Text(note.title ?: "Untitled note", style = MaterialTheme.typography.titleSmall)
+        Text(
+            "${formatDuration(note.durationMs)}, ${describe(note).replaceFirstChar { it.lowercase() }}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        if (note.state == OutboxNote.STATE_SENDING && note.byteSize > 0) {
+            LinearProgressIndicator(
+                progress = { note.sentBytes.toFloat() / note.byteSize.toFloat() },
+                modifier = Modifier.fillMaxWidth().height(4.dp),
             )
-            if (note.state == OutboxNote.STATE_SENDING && note.byteSize > 0) {
-                LinearProgressIndicator(
-                    progress = { note.sentBytes.toFloat() / note.byteSize.toFloat() },
-                    modifier = Modifier.fillMaxWidth().height(4.dp),
-                )
-            }
-            note.lastError?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
+        }
+        note.lastError?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        }
+        if (refused) {
+            TextButton(onClick = onDiscard, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text("Discard this recording")
             }
         }
     }
 }
 
 /**
- * What a queued recording is doing.
- *
- * `attempts` is surfaced because "waiting for a connection" and "tried four times and failed"
- * look identical otherwise — and the second one is the person's cue that something is wrong
- * rather than merely slow.
+ * What a queued recording is doing. `attempts` is surfaced because "waiting for a connection"
+ * and "tried four times and failed" look identical otherwise.
  */
 private fun describe(note: OutboxNote): String = when {
     note.state == OutboxNote.STATE_REFUSED -> "The server refused this"
     note.state == OutboxNote.STATE_SENT -> "Sent"
     note.state == OutboxNote.STATE_SENDING -> "Sending"
-    note.attempts > 0 -> "Not sent yet — tried ${note.attempts} times"
+    note.attempts > 0 -> "Not sent yet, tried ${note.attempts} times"
     else -> "Waiting for a connection"
 }
 
 @Composable
 private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit) {
-    Card(shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
-            // A refusal is the server's considered answer and will not change on its own, so it
-            // is shown as such rather than as "still waiting".
-            command.refusedReason?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                )
-            } ?: Text(
-                if (command.attempts > 0) {
-                    "Not sent yet — tried ${command.attempts} times"
-                } else {
-                    "Waiting for a connection"
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            command.lastError?.takeIf { command.refusedReason == null }?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            // Read, then let go. A refusal used to stay on this screen for good, under a heading
-            // that still called it "waiting", with no way to acknowledge it.
-            if (command.state == PendingCommand.STATE_REFUSED) {
-                TextButton(onClick = onDismiss, contentPadding = PaddingValues(0.dp)) {
-                    Text("Dismiss")
-                }
+    val refused = command.state == PendingCommand.STATE_REFUSED
+    val g = graphColors
+    PhoneRow(
+        glyph = if (refused) R.drawable.ic_lucide_ban else R.drawable.ic_lucide_quote,
+        outline = if (refused) Outline.SOLID else Outline.DOTTED,
+        color = if (refused) g.danger else g.claim,
+    ) {
+        Text(describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
+        // A refusal is the server's considered answer and will not change on its own.
+        command.refusedReason?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+        } ?: Text(
+            if (command.attempts > 0) {
+                "Not sent yet, tried ${command.attempts} times"
+            } else {
+                "Waiting for a connection"
+            },
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        command.lastError?.takeIf { command.refusedReason == null }?.let {
+            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (refused) {
+            TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text("Dismiss")
             }
         }
     }
@@ -504,78 +1165,128 @@ private fun describeCommand(commandType: String): String = when (commandType) {
     else -> commandType
 }
 
+// ---------------------------------------------------------------------------------------------
+// The capture dock
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Where saying something starts: one tap on the orb, in the thumb's natural reach.
+ *
+ * The orb is the app's signature. Three small nodes in the map's colours sit on an orbit around
+ * it — a note, a claim, someone — the whole idea of the product at a glance. While recording the
+ * orbit turns and breathes with the microphone level, the only honest answer to "is this thing
+ * hearing me". With animations off it holds still and the level shows as bars alone.
+ *
+ * Title and "more than one person" appear only while recording, and are read when it stops, so
+ * the first tap is never delayed by a form.
+ */
 @Composable
-private fun NoteRow(note: AudioEvidence, onClick: () -> Unit) {
-    val failed = note.ingestState == "failed"
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        modifier = Modifier.fillMaxWidth(),
-        onClick = onClick,
-        colors = if (failed) {
-            CardDefaults.cardColors(
-                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.4f),
-            )
+private fun CaptureDock(
+    recording: Boolean,
+    elapsedMs: Long,
+    amplitude: Int,
+    motion: Boolean,
+    title: String,
+    onTitleChange: (String) -> Unit,
+    diarize: Boolean,
+    onDiarizeChange: (Boolean) -> Unit,
+    onToggle: () -> Unit,
+    onWrite: () -> Unit,
+    onOpenSearch: () -> Unit,
+) {
+    val live = recordingColor
+    // MediaRecorder reports 0..32767. The square root keeps a quiet voice visible.
+    val level = (kotlin.math.sqrt(amplitude.coerceAtLeast(0).toFloat()) / 181f).coerceIn(0f, 1f)
+    val history = remember { mutableStateListOf<Float>() }
+    LaunchedEffect(elapsedMs, recording) {
+        if (!recording) {
+            history.clear()
         } else {
-            CardDefaults.cardColors()
-        },
+            history.add(level)
+            while (history.size > 48) history.removeAt(0)
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        shadowElevation = 12.dp,
+        tonalElevation = 2.dp,
+        modifier = Modifier.fillMaxWidth(),
     ) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top,
-            ) {
-                Text(
-                    note.title ?: "Untitled note",
-                    style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.weight(1f),
+        Column(
+            Modifier
+                .navigationBarsPadding()
+                .imePadding()
+                .animateContentSize(animationSpec = tween(if (motion) 280 else 0))
+                .padding(horizontal = 20.dp)
+                .padding(top = 14.dp, bottom = 10.dp),
+        ) {
+            if (recording) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        formatDuration(elapsedMs),
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                        color = live,
+                        modifier = Modifier.semantics {
+                            contentDescription = "Recording, ${formatDuration(elapsedMs)}"
+                        },
+                    )
+                    Spacer(Modifier.width(16.dp))
+                    LevelBars(history, live, Modifier.weight(1f).height(40.dp))
+                }
+                OutlinedTextField(
+                    value = title,
+                    onValueChange = onTitleChange,
+                    label = { Text("What is this about? (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
-                Text(
-                    timeLabel(note.occurredAt ?: note.createdAt),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .clickable(role = Role.Switch) { onDiarizeChange(!diarize) },
+                ) {
+                    // Off by default: it roughly doubles the work on the server and most notes
+                    // are one voice (ADR 0018).
+                    Text(
+                        "More than one person speaking",
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Switch(checked = diarize, onCheckedChange = null)
+                }
             }
+
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth(),
             ) {
-                Text(
-                    formatDuration(note.durationMs ?: 0),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                DockAction(
+                    icon = R.drawable.ic_lucide_pen_line,
+                    label = "Write",
+                    description = "Write a note",
+                    enabled = !recording,
+                    onClick = onWrite,
                 )
-                Text(
-                    stateLabel(note.ingestState),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (failed) {
-                        MaterialTheme.colorScheme.error
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
+                RecordOrb(
+                    recording = recording,
+                    level = level,
+                    motion = motion,
+                    onToggle = onToggle,
                 )
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if ((note.speakerCount ?: 0) > 1) {
-                    Chip("${note.speakerCount} voices")
-                }
-                // Someone has been through this transcript. Worth saying in the list: it is
-                // the difference between what a model heard and what a person agrees was said,
-                // and it is the one thing here that carries Memory Gold.
-                if (note.transcriptEditedAt != null) {
-                    Chip("Corrected", humanAuthorityColor)
-                }
-                // Recorded as a conversation, transcribed as one voice. Saying so beats letting
-                // someone conclude the speaker labels are broken.
-                if (note.diarizationUnavailable) {
-                    Chip("No voices")
-                }
-            }
-            note.ingestError?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                DockAction(
+                    icon = R.drawable.ic_lucide_search,
+                    label = "Search",
+                    description = "Search your notes",
+                    enabled = !recording,
+                    onClick = onOpenSearch,
                 )
             }
         }
@@ -583,13 +1294,141 @@ private fun NoteRow(note: AudioEvidence, onClick: () -> Unit) {
 }
 
 @Composable
-private fun Chip(label: String, color: Color? = null) {
-    AssistChip(
-        onClick = {},
-        enabled = false,
-        label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-        colors = AssistChipDefaults.assistChipColors(
-            disabledLabelColor = color ?: MaterialTheme.colorScheme.onSurfaceVariant,
-        ),
-    )
+private fun DockAction(icon: Int, label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+    val alpha by animateFloatAsState(if (enabled) 1f else 0.38f, label = "dock-alpha")
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .clearAndSetSemantics {
+                contentDescription = description
+                role = Role.Button
+                if (!enabled) stateDescription = "Unavailable while recording"
+            }
+            .size(width = 76.dp, height = 64.dp)
+            .padding(top = 8.dp),
+    ) {
+        Icon(
+            painterResource(icon),
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+            modifier = Modifier.size(24.dp),
+        )
+        Spacer(Modifier.height(4.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+        )
+    }
+}
+
+@Composable
+private fun RecordOrb(recording: Boolean, level: Float, motion: Boolean, onToggle: () -> Unit) {
+    val live = recordingColor
+    val idle = MaterialTheme.colorScheme.primary
+    val onIdle = MaterialTheme.colorScheme.onPrimary
+    val g = graphColors
+    val orbitColor = MaterialTheme.colorScheme.outlineVariant
+    val surface = MaterialTheme.colorScheme.surface
+    val disc by animateColorAsState(if (recording) live else idle, label = "orb-color")
+    val corner by animateDpAsState(if (recording) 24.dp else 40.dp, label = "orb-shape")
+    val breath by animateFloatAsState(if (recording) level else 0f, label = "orb-level")
+    val mic = painterResource(R.drawable.ic_lucide_mic)
+
+    // One orchestrated moment on arrival: the three nodes fan out onto the orbit.
+    val arrival = remember { Animatable(if (motion) 0f else 1f) }
+    LaunchedEffect(Unit) {
+        if (motion) arrival.animateTo(1f, tween(700, delayMillis = 150, easing = FastOutSlowInEasing))
+    }
+    // Only composed while recording, so an idle home screen draws nothing frame by frame.
+    val angle = if (recording && motion) {
+        val spin = rememberInfiniteTransition(label = "orbit")
+        val turning by spin.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(6000, easing = LinearEasing), RepeatMode.Restart),
+            label = "orbit-angle",
+        )
+        turning
+    } else {
+        0f
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = Modifier
+            .size(116.dp)
+            .clip(CircleShape)
+            .clickable(onClickLabel = if (recording) "Stop" else "Record", role = Role.Button, onClick = onToggle)
+            .clearAndSetSemantics {
+                contentDescription = if (recording) "Stop recording" else "Record a voice note"
+                role = Role.Button
+            },
+    ) {
+        Canvas(Modifier.fillMaxSize()) {
+            val d = density
+            val c = center
+            val orbit = (46f + 6f * breath) * d * (0.6f + 0.4f * arrival.value)
+            drawCircle(
+                if (recording) live.copy(alpha = 0.18f + 0.3f * breath) else orbitColor,
+                radius = orbit,
+                center = c,
+                style = Stroke(1.5f * d),
+            )
+            val nodes = listOf(
+                Triple(NodeShape.HEXAGON, g.evidence, -150f),
+                Triple(NodeShape.ROUNDED_SQUARE, g.claim, -30f),
+                Triple(NodeShape.CIRCLE, g.entity, 90f),
+            )
+            rotate(angle, c) {
+                nodes.forEach { (shape, color, deg) ->
+                    val a = (deg * arrival.value) * PI.toFloat() / 180f
+                    val p = Offset(c.x + orbit * cos(a), c.y + orbit * sin(a))
+                    drawCircle(surface, radius = 7.5f * d, center = p)
+                    drawPath(nodePath(shape, p, 5.5f * d), color.copy(alpha = arrival.value))
+                }
+            }
+        }
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .size(76.dp)
+                .clip(RoundedCornerShape(corner))
+                .background(disc),
+        ) {
+            if (recording) {
+                Box(
+                    Modifier.size(22.dp).clip(RoundedCornerShape(4.dp)).background(Color.White),
+                )
+            } else {
+                Icon(mic, contentDescription = null, tint = onIdle, modifier = Modifier.size(32.dp))
+            }
+        }
+    }
+}
+
+/** The last few seconds of microphone level, newest on the right. */
+@Composable
+private fun LevelBars(history: List<Float>, color: Color, modifier: Modifier) {
+    Canvas(modifier.clearAndSetSemantics { }) {
+        val d = density
+        val bars = 48
+        val gap = 2f * d
+        val w = ((size.width - gap * (bars - 1)) / bars).coerceAtLeast(1f)
+        val offset = bars - history.size
+        for (i in 0 until bars) {
+            val v = history.getOrNull(i - offset) ?: 0f
+            val h = (size.height * (0.08f + 0.92f * v)).coerceAtLeast(2f * d)
+            val x = i * (w + gap) + w / 2
+            drawLine(
+                color.copy(alpha = if (i - offset < 0) 0.25f else 1f),
+                Offset(x, size.height / 2 - h / 2),
+                Offset(x, size.height / 2 + h / 2),
+                strokeWidth = w,
+                cap = StrokeCap.Round,
+            )
+        }
+    }
 }

@@ -91,6 +91,11 @@ data class NotesState(
      * there anything new", and the honest answer is about that question only.
      */
     val refreshing: Boolean = false,
+    /**
+     * The first refresh of this session has answered, or failed. Until then an empty list means
+     * "not asked yet", and the home screen shows that it is asking rather than "nothing here".
+     */
+    val settled: Boolean = false,
     /** A short confirmation to show once, then dismiss. */
     val message: String? = null,
     val savingTranscript: Boolean = false,
@@ -265,6 +270,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 )
 
                 loadInbox()
+                // The home screen counts what needs the person, so the review queue is read with
+                // every refresh. Quietly: a failure here is not worth a message over the notes,
+                // and a count that stays unknown is shown as unknown rather than as zero.
+                runCatching { client.reviewQueue(spaces).items }.onSuccess { queue ->
+                    if (started == pairing) _state.value = _state.value.copy(review = queue)
+                }
                 if (userInitiated) sendWhatIsWaiting(started)
             } catch (error: Exception) {
                 if (started != pairing) return@launch
@@ -280,8 +291,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     },
                 )
             } finally {
-                if (userInitiated && started == pairing) {
-                    _state.value = _state.value.copy(refreshing = false)
+                if (started == pairing) {
+                    _state.value = _state.value.copy(
+                        refreshing = if (userInitiated) false else _state.value.refreshing,
+                        settled = true,
+                    )
                 }
             }
         }

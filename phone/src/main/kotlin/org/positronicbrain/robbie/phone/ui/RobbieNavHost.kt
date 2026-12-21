@@ -71,6 +71,12 @@ fun RobbieNavHost(
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onOpenKnown = { navController.navigate(Routes.KNOWN) },
                 onOpenSearch = { navController.navigate(Routes.SEARCH) },
+                onOpenGraph = { navController.navigate(Routes.GRAPH) },
+                // The phone has no mission screen; what was said about one is a search away.
+                onOpenMission = { mission ->
+                    model.search(mission.title)
+                    navController.navigate(Routes.SEARCH)
+                },
                 onWrite = { navController.navigate(Routes.WRITE) },
                 onDismissCommand = model::dismissCommand,
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },

@@ -202,6 +202,11 @@ class MainActivity : ComponentActivity() {
                         serverAddress = app.credentials.load()?.baseUrl,
                         onToggleRecording = { title, diarize ->
                             if (recorder.recording) {
+                                // The home screen lets a title and the voices switch be set
+                                // while recording, so they are taken again on the way out. The
+                                // recording comes back after this, and is filed with them.
+                                pendingTitle = title
+                                pendingDiarize = diarize
                                 RecordingService.stop(this@MainActivity)
                             } else if (ensurePermissions()) {
                                 // Held until the recording comes back, because the service
