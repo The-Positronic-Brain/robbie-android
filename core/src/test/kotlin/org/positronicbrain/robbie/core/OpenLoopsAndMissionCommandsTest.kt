@@ -159,13 +159,19 @@ class OpenLoopsAndMissionCommandsTest {
         val result = BatchedCommandResult(
             clientCommandId = create.clientCommandId,
             status = "replayed",
-            result = buildJsonObject { put("missionId", "8d6f1c2e-0000-4000-8000-000000000001") },
+            result = buildJsonObject {
+                put("missionId", "8d6f1c2e-0000-4000-8000-000000000001")
+                put("version", 1)
+            },
         )
         val first = missionStartFollowUp(create, result)!!
         val second = missionStartFollowUp(create, result)!!
         assertEquals(first.clientCommandId, second.clientCommandId)
         assertEquals(followUpCommandId(create.clientCommandId), first.clientCommandId)
         assertFalse(first.clientCommandId == create.clientCommandId)
+        assertEquals(1, first.expectedVersion)
+        val noVersion = result.copy(result = buildJsonObject { put("missionId", "8d6f1c2e-0000-4000-8000-000000000001") })
+        assertNull(missionStartFollowUp(create, noVersion))
     }
 
     @Test
@@ -223,7 +229,7 @@ class OpenLoopsAndMissionCommandsTest {
         val dao = FakeDao(create)
         val server = FakeServer { envelope ->
             val result = when (envelope.commandType) {
-                "mission.create" -> buildJsonObject { put("missionId", "m-new") }
+                "mission.create" -> buildJsonObject { put("missionId", "m-new"); put("version", 1) }
                 else -> null
             }
             BatchedCommandResult(envelope.clientCommandId, "accepted", result = result)

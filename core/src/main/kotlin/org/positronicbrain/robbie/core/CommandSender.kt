@@ -140,7 +140,7 @@ class CommandSender(
                             refused += 1
                             dao.markRefused(
                                 command.clientCommandId,
-                                "The mission was created as a draft, but the server did not say which one it was, " +
+                                "The mission was created as a draft, but the server did not say which one or which revision it was, " +
                                     "so it was not started. Start it from the mission list.",
                             )
                         } else {

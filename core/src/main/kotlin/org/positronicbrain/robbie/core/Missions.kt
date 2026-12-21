@@ -545,7 +545,10 @@ fun missionStartFollowUp(command: PendingCommand, result: BatchedCommandResult):
     if (command.commandType != "mission.create") return null
     val body = result.result as? JsonObject ?: return null
     val id = body.string("missionId") ?: body.string("mission_id") ?: return null
-    return missionTransitionCommand(command.spaceId, id, to, reason = null, expectedVersion = null)
+    // The server refuses a queued move without the revision it applies to; the create's result
+    // names it. Without one there is no safe start to write, and the caller says so.
+    val version = body.string("version")?.toIntOrNull() ?: return null
+    return missionTransitionCommand(command.spaceId, id, to, reason = null, expectedVersion = version)
         .copy(clientCommandId = followUpCommandId(command.clientCommandId))
 }
 
