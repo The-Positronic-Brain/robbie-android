@@ -178,6 +178,16 @@ fun MissionsScreen(
                 if (error != null) item(key = "error") {
                     ErrorBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
+                // Above every state, loading and empty included: a refusal is read whatever the
+                // list beneath it could or could not load.
+                if (refused.isNotEmpty()) {
+                    item(key = "h-refused") {
+                        ListHeading("Needs your attention", trailing = "${refused.size}")
+                    }
+                    items(refused, key = { "r-${it.command.clientCommandId}" }) {
+                        RefusedMissionCard(it, onDismiss = { onDismissRefused(it) })
+                    }
+                }
                 when {
                     missions == null && loading -> item(key = "loading") { MissionsLoading() }
                     missions == null && pending.isEmpty() -> item(key = "unknown") {
@@ -200,14 +210,6 @@ fun MissionsScreen(
                     }
                     else -> {
                         val known = missions.orEmpty()
-                        if (refused.isNotEmpty()) {
-                            item(key = "h-refused") {
-                                ListHeading("Needs your attention", trailing = "${refused.size}")
-                            }
-                            items(refused, key = { "r-${it.command.clientCommandId}" }) {
-                                RefusedMissionCard(it, onDismiss = { onDismissRefused(it) })
-                            }
-                        }
                         if (pending.isNotEmpty()) {
                             item(key = "h-pending") {
                                 ListHeading("Waiting to send", trailing = "${pending.size}")
