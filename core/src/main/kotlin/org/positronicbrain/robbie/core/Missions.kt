@@ -524,7 +524,12 @@ fun missionStartFollowUp(command: PendingCommand, result: BatchedCommandResult):
     val body = result.result as? JsonObject ?: return null
     val id = body.string("missionId") ?: body.string("mission_id") ?: return null
     return missionTransitionCommand(command.spaceId, id, to, reason = null, expectedVersion = null)
+        .copy(clientCommandId = followUpCommandId(command.clientCommandId))
 }
+
+/** The follow-up's id is a function of the create's, so a replayed create yields the same row. */
+fun followUpCommandId(createId: String): String =
+    java.util.UUID.nameUUIDFromBytes("mission.start:$createId".toByteArray()).toString()
 
 /**
  * Why a command was refused, in words a person can act on. For a mission move or creation, a

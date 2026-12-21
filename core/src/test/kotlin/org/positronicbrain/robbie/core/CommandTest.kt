@@ -250,6 +250,9 @@ class CommandSenderTest {
         override suspend fun insert(command: PendingCommand) {
             rows += command
         }
+        override suspend fun insertIfAbsent(command: PendingCommand) {
+            if (rows.none { it.clientCommandId == command.clientCommandId }) rows += command
+        }
 
         override fun watchAll(): Flow<List<PendingCommand>> = flowOf(rows)
 

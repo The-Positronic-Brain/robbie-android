@@ -95,6 +95,10 @@ interface CommandDao {
     @Insert
     suspend fun insert(command: PendingCommand)
 
+    /** For commands whose id is derived from another's, so writing one twice is harmless. */
+    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(command: PendingCommand)
+
     @Query("SELECT * FROM pending_commands ORDER BY issuedAtEpochMs ASC")
     fun watchAll(): Flow<List<PendingCommand>>
 

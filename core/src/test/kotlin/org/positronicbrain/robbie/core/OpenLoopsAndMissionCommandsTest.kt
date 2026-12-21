@@ -144,6 +144,21 @@ class OpenLoopsAndMissionCommandsTest {
     }
 
     @Test
+    fun `a replayed create yields the same start follow-up id`() {
+        val create = missionCreateCommand(space, "Halcyon", "Ship it", "", true)
+        val result = BatchedCommandResult(
+            clientCommandId = create.clientCommandId,
+            status = "replayed",
+            result = buildJsonObject { put("missionId", "8d6f1c2e-0000-4000-8000-000000000001") },
+        )
+        val first = missionStartFollowUp(create, result)!!
+        val second = missionStartFollowUp(create, result)!!
+        assertEquals(first.clientCommandId, second.clientCommandId)
+        assertEquals(followUpCommandId(create.clientCommandId), first.clientCommandId)
+        assertFalse(first.clientCommandId == create.clientCommandId)
+    }
+
+    @Test
     fun `a draft omits an empty definition of done and has no follow-up`() {
         val command = missionCreateCommand(space, "Meridian", "Plan it", "  ", false)
         val payload = Json.parseToJsonElement(command.payload).jsonObject
@@ -260,6 +275,9 @@ class OpenLoopsAndMissionCommandsTest {
     private class FakeDao(vararg initial: PendingCommand) : CommandDao {
         val rows = initial.toMutableList()
         override suspend fun insert(command: PendingCommand) { rows += command }
+        override suspend fun insertIfAbsent(command: PendingCommand) {
+            if (rows.none { it.clientCommandId == command.clientCommandId }) rows += command
+        }
         override fun watchAll(): Flow<List<PendingCommand>> = flowOf(rows)
         override suspend fun pending(limit: Int): List<PendingCommand> =
             rows.filter { it.state == PendingCommand.STATE_PENDING }.sortedBy { it.issuedAtEpochMs }.take(limit)
