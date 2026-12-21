@@ -1,12 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Cyan #16C7D9. A ring, not a letter: the wordmark is unreadable at launcher size. -->
+<!-- Launcher foreground. Generated from the brand mark (org_home/profile/DESIGN.md): open loop, synaptic path,
+     the three stored kinds as their shapes (note hexagon, claim square, mission diamond), and the
+     gold core. Kept inside the 66dp safe zone. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path
-        android:strokeColor="#16C7D9"
-        android:strokeWidth="6"
-        android:fillColor="#00000000"
-        android:pathData="M54,32 a22,22 0 1,0 0.1,0 z" />
-    <path android:fillColor="#F4B942" android:pathData="M50,50h8v8h-8z" />
+    <group android:translateX="22.845" android:translateY="23.000" android:scaleX="0.15500" android:scaleY="0.15500">
+        <path android:pathData="M205,18 C301,18 378,95 378,191 C378,276 316,347 235,362" android:strokeColor="#F7FAFC" android:strokeWidth="38" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+        <path android:pathData="M197,362 C101,362 24,285 24,189 C24,103 87,32 169,18" android:strokeColor="#F7FAFC" android:strokeWidth="38" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+        <path android:pathData="M90,117 C129,65 218,59 282,101 C346,144 351,235 297,284 C248,329 164,324 119,278 C78,236 87,177 133,153 C173,132 225,146 244,184 C263,222 237,262 197,262 C166,262 144,244 144,219 M203,262 L203,382" android:strokeColor="#16C7D9" android:strokeWidth="22" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"/>
+        <path android:pathData="M92.0,88.0 L118.0,103.0 L118.0,133.0 L92.0,148.0 L66.0,133.0 L66.0,103.0 Z" android:fillColor="#4FB35A" android:strokeColor="#0B1638" android:strokeWidth="9" android:strokeLineJoin="round"/>
+        <path android:pathData="M287,78 h24 a14,14 0 0 1 14,14 v24 a14,14 0 0 1 -14,14 h-24 a14,14 0 0 1 -14,-14 v-24 a14,14 0 0 1 14,-14 Z" android:fillColor="#3D9BE0" android:strokeColor="#0B1638" android:strokeWidth="9" android:strokeLineJoin="round"/>
+        <path android:pathData="M119.0,246.0 L152.0,279.0 L119.0,312.0 L86.0,279.0 Z" android:fillColor="#C99412" android:strokeColor="#0B1638" android:strokeWidth="9" android:strokeLineJoin="round"/>
+        <path android:pathData="M160,205 a43,43 0 1,0 86,0 a43,43 0 1,0 -86,0 Z" android:fillColor="#0B1638" android:strokeColor="#F7FAFC" android:strokeWidth="11" android:strokeLineJoin="round"/>
+        <path android:pathData="M180,205 a23,23 0 1,0 46,0 a23,23 0 1,0 -46,0 Z" android:fillColor="#F4B942"/>
+        <path android:pathData="M351,225 a18,18 0 1,0 36,0 a18,18 0 1,0 -36,0 Z" android:fillColor="#F4B942"/>
+    </group>
 </vector>

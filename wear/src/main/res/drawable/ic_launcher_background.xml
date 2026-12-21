@@ -1,7 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Navy #0B1638, from the brand palette in brand/README.md. -->
+<!-- Navy, lit from the upper left: #14245A to #070E20, the brand's dark surfaces. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp" android:height="108dp"
     android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#0B1638" android:pathData="M0,0h108v108h-108z" />
+    <path android:pathData="M0,0h108v108h-108z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:type="radial" android:centerX="41" android:centerY="32" android:gradientRadius="86">
+                <item android:offset="0" android:color="#FF14245A"/>
+                <item android:offset="1" android:color="#FF070E20"/>
+            </gradient>
+        </aapt:attr>
+    </path>
 </vector>
