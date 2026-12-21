@@ -378,6 +378,23 @@ is uploaded like any phone recording; if the phone is not paired yet it waits in
 and is queued once a space is known. The upload contract has no field for the recording device,
 so notes from the watch are not marked as such on the server.
 
+### Quick access on the watch
+
+Three ways to start a recording in one or two taps. All of them open the app, which starts the
+microphone foreground service while it is visible (Android 14+ does not allow starting a
+`microphone` service from the background), then show the timer. Starting twice is harmless: if
+a recording is already running the app just shows it. The recording notification also has a
+**Stop** button.
+
+- **Tile**: swipe to the end of the tile carousel (or long-press the watch face → swipe to the
+  end → **+**) and add **Robbie**. Tap the mic to record; the tile then shows Stop and the
+  "N waiting for phone" line.
+- **Complication**: long-press the watch face → Edit/Customize → pick a complication slot →
+  **Record voice note** (mic icon, supported types: short text and monochromatic image).
+- **Home key** (Samsung): Settings → Advanced features → Customize keys → Double press → choose
+  **Robbie: record**. The normal **Robbie** launcher entry only opens the screen, without
+  recording.
+
 Both apps must share the application id and signing key; debug builds use the debug key, so
 install both debug builds:
 

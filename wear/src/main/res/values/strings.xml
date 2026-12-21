@@ -1,7 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Robbie</string>
+    <string name="record_now_label">Robbie: record</string>
+    <string name="tile_label">Robbie</string>
+    <string name="tile_description">Record a voice note</string>
+    <string name="complication_label">Record voice note</string>
     <string name="recording_channel">Recording</string>
     <string name="recording_title">Robbie is recording</string>
-    <string name="recording_body">Open the app to stop.</string>
+    <string name="recording_body">Tap Stop to finish.</string>
+    <string name="recording_stop">Stop</string>
 </resources>

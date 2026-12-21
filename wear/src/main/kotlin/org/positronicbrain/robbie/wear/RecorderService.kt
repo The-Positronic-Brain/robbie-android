@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaRecorder
+import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
@@ -46,12 +47,14 @@ class RecorderService : Service() {
     }
 
     private fun begin() {
-        if (recorder != null) return
+        // Always satisfy startForegroundService(), even when a second quick action arrives
+        // while already recording: then this is a no-op beyond refreshing the notification.
         startForeground(
             NOTIFICATION_ID,
             notification(),
             ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
         )
+        if (recorder != null) return
 
         val queue = (application as WearApp).queue
         val (id, target) = queue.newRecording()
@@ -81,6 +84,7 @@ class RecorderService : Service() {
             target.delete()
             stopForeground(STOP_FOREGROUND_REMOVE)
             state.value = State()
+            RobbieTileService.requestRefresh(this)
             stopSelf()
             return
         }
@@ -90,6 +94,7 @@ class RecorderService : Service() {
         noteId = id
         startedAt = SystemClock.elapsedRealtime()
         state.value = State(recording = true, startedAtElapsed = startedAt)
+        RobbieTileService.requestRefresh(this)
     }
 
     private fun end() {
@@ -104,6 +109,7 @@ class RecorderService : Service() {
         output = null
         noteId = null
         state.value = State()
+        RobbieTileService.requestRefresh(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
 
         val app = application as WearApp
@@ -133,7 +139,16 @@ class RecorderService : Service() {
         val open = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
         )
+        val stop = PendingIntent.getService(
+            this, 2,
+            Intent(this, RecorderService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+        )
+        val stopAction = Notification.Action.Builder(
+            Icon.createWithResource(this, R.drawable.ic_stop), getString(R.string.recording_stop), stop,
+        ).build()
         return Notification.Builder(this, CHANNEL_ID)
+            .addAction(stopAction)
             .setContentTitle(getString(R.string.recording_title))
             .setContentText(getString(R.string.recording_body))
             .setSmallIcon(android.R.drawable.presence_audio_online)

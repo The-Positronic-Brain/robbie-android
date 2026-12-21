@@ -22,6 +22,7 @@ class WearApp : Application() {
 
     fun refreshPending() {
         pending.value = queue.count()
+        RobbieTileService.requestRefresh(this)
     }
 
     override fun onCreate() {

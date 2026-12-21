@@ -1,6 +1,7 @@
 package org.positronicbrain.robbie.wear
 
 import android.Manifest
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
@@ -17,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -32,12 +34,36 @@ import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
 
+    /** Set by the tile / complication / "Robbie: record" entry; consumed once by the screen. */
+    private var autoStart by mutableStateOf(false)
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleQuickAction(intent)
+    }
+
+    private fun handleQuickAction(intent: Intent?) {
+        if (intent == null) return
+        if (intent.getBooleanExtra(QuickActions.EXTRA_STOP_RECORDING, false)) {
+            intent.removeExtra(QuickActions.EXTRA_STOP_RECORDING)
+            RecorderService.stop(this)
+        }
+        if (intent.getBooleanExtra(QuickActions.EXTRA_START_RECORDING, false)) {
+            intent.removeExtra(QuickActions.EXTRA_START_RECORDING)
+            autoStart = true
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = application as WearApp
         // Opening the app is the other trigger for a hand-over attempt.
         app.refreshPending()
         SendWorker.enqueue(this)
+
+        // Not on re-creation: a rotation or process restore must not start a second recording.
+        if (savedInstanceState == null) handleQuickAction(intent)
 
         setContent {
             MaterialTheme {
@@ -47,6 +73,8 @@ class MainActivity : ComponentActivity() {
                     recording = recording.recording,
                     startedAtElapsed = recording.startedAtElapsed,
                     pending = pending,
+                    autoStart = autoStart,
+                    onAutoStartHandled = { autoStart = false },
                     onStart = { RecorderService.start(this) },
                     onStop = { RecorderService.stop(this) },
                 )
@@ -60,6 +88,8 @@ private fun RecorderScreen(
     recording: Boolean,
     startedAtElapsed: Long,
     pending: Int,
+    autoStart: Boolean,
+    onAutoStartHandled: () -> Unit,
     onStart: () -> Unit,
     onStop: () -> Unit,
 ) {
@@ -69,6 +99,19 @@ private fun RecorderScreen(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) { granted ->
         if (granted[Manifest.permission.RECORD_AUDIO] == true) onStart()
+    }
+
+    // Quick action: start from the foreground (required for a microphone FGS on Android 14+).
+    // If a recording is already running this only shows the timer, so a double tap is harmless.
+    LaunchedEffect(autoStart) {
+        if (autoStart) {
+            onAutoStartHandled()
+            if (!recording) {
+                permissions.launch(
+                    arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.POST_NOTIFICATIONS),
+                )
+            }
+        }
     }
 
     var elapsedMs by remember { mutableLongStateOf(0L) }

@@ -19,4 +19,10 @@ class UiTextTest {
         assertEquals("1 waiting for phone", pendingLine(1))
         assertEquals("3 waiting for phone", pendingLine(3))
     }
+
+    @Test
+    fun `tile text follows the recorder state`() {
+        assertEquals(TileText("Robbie", "Record", "All sent to phone"), tileText(false, 0))
+        assertEquals(TileText("Recording…", "Stop", "2 waiting for phone"), tileText(true, 2))
+    }
 }
