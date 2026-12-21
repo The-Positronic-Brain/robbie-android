@@ -29,7 +29,10 @@ import androidx.compose.ui.unit.dp
 import androidx.wear.compose.material.Button
 import androidx.wear.compose.material.ButtonDefaults
 import androidx.wear.compose.material.MaterialTheme
+import androidx.wear.compose.material.Colors
+import androidx.wear.compose.material.Icon
 import androidx.wear.compose.material.Text
+import androidx.compose.ui.res.painterResource
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -66,7 +69,7 @@ class MainActivity : ComponentActivity() {
         if (savedInstanceState == null) handleQuickAction(intent)
 
         setContent {
-            MaterialTheme {
+            MaterialTheme(colors = RobbieWearColors) {
                 val recording by RecorderService.recordingState.collectAsState()
                 val pending by app.pendingCount.collectAsState()
                 RecorderScreen(
@@ -128,7 +131,11 @@ private fun RecorderScreen(
         verticalArrangement = Arrangement.Center,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(text = formatElapsed(elapsedMs), style = MaterialTheme.typography.title1)
+        Text(
+            text = formatElapsed(elapsedMs),
+            style = MaterialTheme.typography.title1,
+            color = if (recording) RecordingRed else MaterialTheme.colors.onBackground,
+        )
         Button(
             onClick = {
                 if (recording) {
@@ -141,10 +148,15 @@ private fun RecorderScreen(
             },
             modifier = Modifier.size(ButtonDefaults.LargeButtonSize),
             colors = ButtonDefaults.buttonColors(
-                backgroundColor = if (recording) Color(0xFFB3261E) else MaterialTheme.colors.primary,
+                backgroundColor = if (recording) RecordingRed else MaterialTheme.colors.primary,
+                contentColor = if (recording) Color.White else MaterialTheme.colors.onPrimary,
             ),
         ) {
-            Text(if (recording) "Stop" else "Record")
+            Icon(
+                painter = painterResource(if (recording) R.drawable.ic_stop else R.drawable.ic_lucide_mic),
+                contentDescription = if (recording) "Stop" else "Record",
+                modifier = Modifier.size(30.dp),
+            )
         }
         Text(
             text = pendingLine(pending),
@@ -154,3 +166,21 @@ private fun RecorderScreen(
         )
     }
 }
+
+/** The shared palette (DESIGN.md): navy ground, cyan action, red only while recording. */
+private val RecordingRed = Color(0xFFE5484D)
+
+private val RobbieWearColors = Colors(
+    primary = Color(0xFF16C7D9),
+    primaryVariant = Color(0xFF0E8C99),
+    secondary = Color(0xFFF4B942),
+    background = Color(0xFF070E20),
+    surface = Color(0xFF0B1638),
+    error = Color(0xFFFF8A8D),
+    onPrimary = Color(0xFF0B1638),
+    onSecondary = Color(0xFF3A2900),
+    onBackground = Color(0xFFE3E8F0),
+    onSurface = Color(0xFFE3E8F0),
+    onSurfaceVariant = Color(0xFFA9B4C7),
+    onError = Color(0xFF3A0709),
+)

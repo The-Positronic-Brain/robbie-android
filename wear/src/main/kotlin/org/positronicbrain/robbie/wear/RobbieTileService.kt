@@ -100,9 +100,11 @@ class RobbieTileService : TileService() {
                 .setIconContent(if (recording) ICON_STOP else ICON_MIC)
                 .setSize(dp(72f))
                 .setButtonColors(
+                    // The shared palette (DESIGN.md): Synapse Cyan is the action, Recording red only
+                    // while the microphone is live. Navy on cyan and white on red for contrast.
                     ButtonColors(
-                        argb(if (recording) 0xFFB3261E.toInt() else 0xFF6C63FF.toInt()),
-                        argb(0xFFFFFFFF.toInt()),
+                        argb(if (recording) 0xFFE5484D.toInt() else 0xFF16C7D9.toInt()),
+                        argb(if (recording) 0xFFFFFFFF.toInt() else 0xFF0B1638.toInt()),
                     ),
                 )
                 .build()
