@@ -124,7 +124,6 @@ class CommandSender(
                 }
                 else -> when {
                     result.status != "rejected" -> {
-                        sent += 1
                         val next = missionStartFollowUp(command, result)
                         if (next != null) {
                             // Written before the create is marked sent, under an id derived from
@@ -133,9 +132,12 @@ class CommandSender(
                             dao.insertIfAbsent(next)
                             followUps += 1
                             dao.markSent(command.clientCommandId)
+                            sent += 1
                         } else if (command.followUpState != null && command.commandType == "mission.create") {
                             // The server made the mission but did not name it, so the start
-                            // cannot be queued. Say so rather than leave a silent draft.
+                            // cannot be queued. Counted as refused so the screen shows this
+                            // reason instead of a plain "created": the person must start it.
+                            refused += 1
                             dao.markRefused(
                                 command.clientCommandId,
                                 "The mission was created as a draft, but the server did not say which one it was, " +
@@ -143,6 +145,7 @@ class CommandSender(
                             )
                         } else {
                             dao.markSent(command.clientCommandId)
+                            sent += 1
                         }
                     }
                     result.retryable -> {
