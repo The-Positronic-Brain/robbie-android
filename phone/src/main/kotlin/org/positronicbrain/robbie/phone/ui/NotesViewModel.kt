@@ -863,7 +863,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 val spaces = client.me().spaces.map { it.id }
                 val graph = if (spaces.isEmpty()) BeliefGraph() else client.beliefGraph(spaces)
                 val layout = withContext(Dispatchers.Default) {
-                    layoutGraph(graph.nodes, graph.edges, GRAPH_AREA, GRAPH_AREA)
+                    // Shaped like the screen it is seen on (less the bars), so a phone held upright
+                    // is filled top to bottom instead of showing a square in the middle.
+                    val metrics = app.resources.displayMetrics
+                    val aspect = (metrics.heightPixels * 0.78f) / metrics.widthPixels.coerceAtLeast(1)
+                    layoutGraph(graph.nodes, graph.edges, aspect = aspect)
                 }
                 if (started != pairing) return@launch
                 _state.value = _state.value.copy(

@@ -193,6 +193,7 @@ fun DrawScope.drawGraphEdge(
     color: Color,
     d: Float,
     widthScale: Float = 1f,
+    arrows: Boolean = true,
 ) {
     val dx = b.x - a.x
     val dy = b.y - a.y
@@ -201,15 +202,17 @@ fun DrawScope.drawGraphEdge(
     val ux = dx / len
     val uy = dy / len
     val width = style.widthDp * d * widthScale
-    val head = (6f + style.widthDp * 1.6f) * d
+    val head = (6f + style.widthDp * 1.6f) * d * (if (widthScale > 1f) 1.2f else 1f)
     val start = Offset(a.x + ux * ra, a.y + uy * ra)
     val end = Offset(b.x - ux * rb, b.y - uy * rb)
     // The line stops at the base of an arrowhead so a dashed stroke does not poke through it.
-    val lineStart = if (style.arrowAtSource) Offset(start.x + ux * head * 0.7f, start.y + uy * head * 0.7f) else start
-    val lineEnd = if (style.arrowAtTarget) Offset(end.x - ux * head * 0.7f, end.y - uy * head * 0.7f) else end
+    val arrowAtSource = arrows && style.arrowAtSource
+    val arrowAtTarget = arrows && style.arrowAtTarget
+    val lineStart = if (arrowAtSource) Offset(start.x + ux * head * 0.7f, start.y + uy * head * 0.7f) else start
+    val lineEnd = if (arrowAtTarget) Offset(end.x - ux * head * 0.7f, end.y - uy * head * 0.7f) else end
     drawLine(color, lineStart, lineEnd, strokeWidth = width, cap = StrokeCap.Round, pathEffect = dashEffect(style.dash, d))
-    if (style.arrowAtTarget) drawArrowHead(end, atan2(uy, ux), head, color)
-    if (style.arrowAtSource) drawArrowHead(start, atan2(-uy, -ux), head, color)
+    if (arrowAtTarget) drawArrowHead(end, atan2(uy, ux), head, color)
+    if (arrowAtSource) drawArrowHead(start, atan2(-uy, -ux), head, color)
 }
 
 private fun DrawScope.drawArrowHead(tip: Offset, angle: Float, size: Float, color: Color) {

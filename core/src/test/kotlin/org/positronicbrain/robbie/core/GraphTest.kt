@@ -117,25 +117,23 @@ class GraphTest {
     }
 
     @Test
-    fun `the layout is deterministic and stays inside the area`() {
-        val first = layoutGraph(graph.nodes, graph.edges, 600f, 800f)
-        val again = layoutGraph(graph.nodes, graph.edges, 600f, 800f)
+    fun `the layout is deterministic and centred on the origin`() {
+        val first = layoutGraph(graph.nodes, graph.edges)
+        val again = layoutGraph(graph.nodes, graph.edges)
         assertEquals(first, again)
         assertEquals(graph.nodes.map { it.id }.toSet(), first.keys)
-        for (p in first.values) {
-            assertTrue("x ${p.x}", p.x in 0f..600f)
-            assertTrue("y ${p.y}", p.y in 0f..800f)
-        }
+        assertEquals(0f, (first.values.minOf { it.x } + first.values.maxOf { it.x }) / 2, 0.01f)
+        assertEquals(0f, (first.values.minOf { it.y } + first.values.maxOf { it.y }) / 2, 0.01f)
         val distinct = first.values.map { it.x.toInt() to it.y.toInt() }.toSet()
         assertEquals(first.size, distinct.size)
     }
 
     @Test
     fun `an empty or single-point graph lays out without dividing by zero`() {
-        assertTrue(layoutGraph(emptyList(), emptyList(), 100f, 100f).isEmpty())
-        val one = layoutGraph(graph.nodes.take(1), emptyList(), 100f, 100f).values.single()
-        assertEquals(50f, one.x, 0.01f)
-        assertEquals(50f, one.y, 0.01f)
+        assertTrue(layoutGraph(emptyList(), emptyList()).isEmpty())
+        val one = layoutGraph(graph.nodes.take(1), emptyList()).values.single()
+        assertEquals(0f, one.x, 0.01f)
+        assertEquals(0f, one.y, 0.01f)
     }
 
     @Test

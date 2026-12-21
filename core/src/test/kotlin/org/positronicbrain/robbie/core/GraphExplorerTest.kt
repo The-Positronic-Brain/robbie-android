@@ -159,8 +159,8 @@ class GraphExplorerTest {
     @Test
     fun `the layout stays put when the visible set changes`() {
         // One layout of the whole graph, so visibility alone cannot move a node.
-        val all = layoutGraph(graph.nodes, graph.edges, 1000f, 1000f)
-        val again = layoutGraph(graph.nodes, graph.edges, 1000f, 1000f)
+        val all = layoutGraph(graph.nodes, graph.edges)
+        val again = layoutGraph(graph.nodes, graph.edges)
         assertEquals(all, again)
     }
 }

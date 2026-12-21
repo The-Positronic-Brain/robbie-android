@@ -104,7 +104,7 @@ fun edgeStyle(kind: String): EdgeStyle = when (kind) {
     "contradicts" -> EdgeStyle(Dash.DASHED, arrowAtTarget = true, arrowAtSource = true, widthDp = 3f, danger = true)
     "depends_on" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = true, widthDp = 2f)
     "in_mission" -> EdgeStyle(Dash.SOLID, arrowAtTarget = false, widthDp = 1f)
-    "mentions" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = false, widthDp = 1.2f)
+    "mentions" -> EdgeStyle(Dash.DOTTED, arrowAtTarget = false, widthDp = 1.5f)
     else -> EdgeStyle(Dash.SOLID, arrowAtTarget = false, widthDp = 1f)
 }
 
@@ -297,7 +297,67 @@ data class Camera(val scale: Float, val offsetX: Float, val offsetY: Float) {
         val k = next / scale
         return Camera(next, px - (px - offsetX) * k, py - (py - offsetY) * k)
     }
+
+    /**
+     * One step of a pinch or drag: the fingers' centroid moved by ([panX], [panY]) to ([cx], [cy])
+     * and their spread changed by [zoom]. The world point that was under the centroid stays under
+     * it, so the picture follows the fingers exactly; the scale stays within [minScale]..[maxScale].
+     */
+    fun transform(cx: Float, cy: Float, panX: Float, panY: Float, zoom: Float, minScale: Float, maxScale: Float): Camera {
+        val wx = toWorldX(cx - panX)
+        val wy = toWorldY(cy - panY)
+        val next = (scale * zoom).coerceIn(minScale, maxScale)
+        return Camera(next, cx - wx * next, cy - wy * next)
+    }
+
+    fun panBy(x: Float, y: Float) = Camera(scale, offsetX + x, offsetY + y)
 }
+
+/** How far the camera zooms, relative to one layout unit per dp: out to see it all, in to read. */
+const val MIN_ZOOM = 0.12f
+const val MAX_ZOOM = 5f
+
+/**
+ * Semantic zoom: what a node looks like at a zoom (screen dp per layout unit). Zoomed out a node
+ * is a small shape and nothing more; icons, state rings and badges come in as there is room for
+ * them, and the most connected get their names first. Zoomed in a node grows slower than the
+ * space around it, so zooming in always opens the picture up and never piles nodes together.
+ */
+data class NodeLook(
+    /** Multiply the node's dp radius by this to get its drawn radius in dp. */
+    val sizeFactor: Float,
+    val icons: Boolean,
+    val badges: Boolean,
+    /** How many labels to try to place at most. */
+    val labels: Int,
+    /** Below this importance a node gets no label unless it is in focus. */
+    val labelImportance: Float,
+)
+
+fun nodeLook(zoom: Float): NodeLook {
+    val z = zoom.coerceIn(MIN_ZOOM, MAX_ZOOM)
+    // Never larger than the layout's own spacing (z), so the gaps the layout keeps survive.
+    val size = if (z <= 1f) z else min(z, 1f + (z - 1f) * 0.3f)
+    return NodeLook(
+        sizeFactor = size,
+        icons = z >= 0.35f,
+        badges = z >= 0.4f,
+        labels = when {
+            z < 0.3f -> 6
+            z < 0.5f -> 14
+            z < 0.8f -> 30
+            else -> 80
+        },
+        labelImportance = when {
+            z < 0.3f -> 0.4f
+            z < 0.5f -> 0.2f
+            else -> 0f
+        },
+    )
+}
+
+/** Drawn radius in dp at [zoom], never under a few dp so a far-out node is still a visible dot. */
+fun drawnRadiusDp(radiusDp: Float, zoom: Float): Float = max(radiusDp * nodeLook(zoom).sizeFactor, 2.5f)
 
 /** The camera that fits [points] in a view of [w]×[h] pixels with [padding], never closer than [maxScale]. */
 fun fitCamera(points: Collection<GraphPoint>, w: Float, h: Float, padding: Float, maxScale: Float): Camera {

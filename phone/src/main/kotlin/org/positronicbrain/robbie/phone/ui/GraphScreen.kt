@@ -19,7 +19,28 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
+import kotlin.math.abs
+import kotlin.math.exp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import org.positronicbrain.robbie.core.MAX_ZOOM
+import org.positronicbrain.robbie.core.MIN_ZOOM
+import org.positronicbrain.robbie.core.drawnRadiusDp
+import org.positronicbrain.robbie.core.nodeLook
+import org.positronicbrain.robbie.core.radiusDp
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -124,16 +145,12 @@ import org.positronicbrain.robbie.core.graphEdgeCaption
 import org.positronicbrain.robbie.core.graphNodeName
 import org.positronicbrain.robbie.core.nodeImportance
 import org.positronicbrain.robbie.core.nodeKindChipName
-import org.positronicbrain.robbie.core.nodeRadiusDp
 import org.positronicbrain.robbie.core.nodeShape
 import org.positronicbrain.robbie.core.pickLabels
 import org.positronicbrain.robbie.core.searchNodes
 import org.positronicbrain.robbie.core.truncateLabel
 import org.positronicbrain.robbie.core.visibleGraph
 import org.positronicbrain.robbie.phone.R
-
-/** The side of the square the view model lays the graph out in; the camera scales it to fit. */
-const val GRAPH_AREA = 2000f
 
 /** AnimatedVisibility without the scope-receiver overload the surrounding Column would pick. */
 @Composable
@@ -202,7 +219,9 @@ fun GraphScreen(
     var query by remember { mutableStateOf("") }
     var listMode by remember { mutableStateOf(touchExploration) }
     var withdrawing by remember { mutableStateOf<Belief?>(null) }
-    var camera by remember { mutableStateOf(Camera(1f, 0f, 0f)) }
+    // Read only while drawing and in callbacks, so a pan redraws the canvas and recomposes nothing.
+    val cameraState = remember { mutableStateOf(Camera(1f, 0f, 0f)) }
+    var camera by cameraState
     var move by remember { mutableStateOf<CameraMove?>(null) }
     var size by remember { mutableStateOf(IntSize.Zero) }
 
@@ -227,7 +246,17 @@ fun GraphScreen(
             }
             if (inside) return
         }
-        move = CameraMove(fitCamera(pts, w, h, pad, maxScale = 1.3f * density), animate)
+        // Never closer than a little past 1:1 on a fit, and never further out than the zoom allows.
+        val fitted = fitCamera(pts, w, h, pad, maxScale = 1.3f * density)
+        move = CameraMove(
+            if (fitted.scale >= MIN_ZOOM * density) fitted
+            else Camera(MIN_ZOOM * density, 0f, 0f).let { m ->
+                val cx = (pts.minOf { it.x } + pts.maxOf { it.x }) / 2
+                val cy = (pts.minOf { it.y } + pts.maxOf { it.y }) / 2
+                Camera(m.scale, w / 2 - cx * m.scale, h / 2 - cy * m.scale)
+            },
+            animate,
+        )
     }
 
     fun neighbourhood(id: String): List<String> =
@@ -300,12 +329,6 @@ fun GraphScreen(
                     IconButton(onClick = { searching = !searching; if (!searching) query = "" }) {
                         Icon(Icons.Filled.Search, contentDescription = "Search the graph")
                     }
-                    IconButton(
-                        onClick = { visible?.let { fit(it.nodeIds, animate = true, sheet = selectedNode != null && !listMode) } },
-                        enabled = !listMode && visible != null,
-                    ) {
-                        Icon(painterResource(R.drawable.ic_lucide_maximize), contentDescription = "Fit graph to screen")
-                    }
                     IconButton(onClick = { listMode = !listMode }) {
                         Icon(
                             if (listMode) painterResource(R.drawable.ic_lucide_circle_dot)
@@ -368,7 +391,7 @@ fun GraphScreen(
                                 visibleEdges = visible.edges,
                                 hidden = visible.hidden,
                                 selected = selectedNode?.id,
-                                camera = camera,
+                                camera = { cameraState.value },
                                 onCamera = { move = null; camera = it },
                                 onMove = { move = CameraMove(it, true) },
                                 onSize = { size = it },
@@ -387,6 +410,22 @@ fun GraphScreen(
                                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.85f), RoundedCornerShape(8.dp))
                                 .padding(horizontal = 8.dp, vertical = 2.dp),
                         )
+                        if (!listMode) {
+                            fun zoomBy(factor: Float) {
+                                if (size.width == 0) return
+                                val h = size.height * if (selectedNode != null) 0.46f else 1f
+                                move = CameraMove(
+                                    camera.zoomAbout(size.width / 2f, h / 2f, factor, MIN_ZOOM * density, MAX_ZOOM * density),
+                                    animate = true,
+                                )
+                            }
+                            ZoomControls(
+                                onZoomIn = { zoomBy(1.6f) },
+                                onZoomOut = { zoomBy(1 / 1.6f) },
+                                onFit = { fit(visible.nodeIds, animate = true, sheet = selectedNode != null) },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                            )
+                        }
                         Reveal(
                             visible = legendOpen,
                             modifier = Modifier.align(Alignment.TopStart).padding(top = 32.dp, start = 8.dp, end = 8.dp),
@@ -571,7 +610,7 @@ private fun GraphCanvas(
     visibleEdges: List<org.positronicbrain.robbie.core.GraphEdge>,
     hidden: Map<String, Int>,
     selected: String?,
-    camera: Camera,
+    camera: () -> Camera,
     onCamera: (Camera) -> Unit,
     onMove: (Camera) -> Unit,
     onSize: (IntSize) -> Unit,
@@ -590,8 +629,10 @@ private fun GraphCanvas(
     val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Medium)
     val badgeStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold)
 
-    val radii = remember(index, d) {
-        index.graph.nodes.associate { it.id to nodeRadiusDp(nodeImportance(index.degreeOf(it.id), index.maxDegree)) * d }
+    // Radii in dp at zoom 1, the same the layout kept apart.
+    val radii = remember(index) { index.graph.nodes.associate { it.id to index.radiusDp(it.id) } }
+    val importance = remember(index) {
+        index.graph.nodes.associate { it.id to nodeImportance(index.degreeOf(it.id), index.maxDegree) }
     }
     val around = remember(selected, index) {
         selected?.let { id -> index.neighbours(id).map { it.other.id }.toSet() + id }
@@ -604,57 +645,133 @@ private fun GraphCanvas(
     val a11y = "Belief graph, ${visible.size} of ${index.graph.nodes.size} points shown. " +
         "Use the list view for a screen reader."
 
+    // The gesture handlers live as long as the canvas; they read the latest of all of these.
+    val latestNodes by rememberUpdatedState(nodes)
+    val latestHidden by rememberUpdatedState(hidden)
+    val latestLayout by rememberUpdatedState(layout)
+    val latestOnSelect by rememberUpdatedState(onSelect)
+    val latestOnExpand by rememberUpdatedState(onExpand)
+    val latestOnCamera by rememberUpdatedState(onCamera)
+    val latestOnMove by rememberUpdatedState(onMove)
+    val latestRadii by rememberUpdatedState(radii)
+    val latestCamera by rememberUpdatedState(camera)
+    val scope = rememberCoroutineScope()
+    val fling = remember { arrayOfNulls<Job>(1) }
+    val minScale = MIN_ZOOM * d
+    val maxScale = MAX_ZOOM * d
+
+    /** The node (and whether its "+n" badge) under a tap, hit-tested exactly as it is drawn. */
+    fun hit(tap: Offset): Pair<GraphNode, Boolean>? {
+        val cam = latestCamera()
+        val z = cam.scale / d
+        val look = nodeLook(z)
+        var best: Pair<GraphNode, Boolean>? = null
+        var bestD = Float.MAX_VALUE
+        for (n in latestNodes.asReversed()) {
+            val p = latestLayout[n.id] ?: continue
+            val c = Offset(cam.toScreenX(p.x), cam.toScreenY(p.y))
+            val r = drawnRadiusDp(latestRadii[n.id] ?: continue, z) * d
+            if (look.badges && latestHidden[n.id] != null) {
+                val bc = Offset(c.x + r * 0.85f, c.y + r * 0.85f)
+                if ((tap - bc).getDistance() <= 16f * d) return n to true
+            }
+            val dist = (tap - c).getDistance()
+            // At least a fingertip, whatever the node's drawn size.
+            if (dist <= maxOf(r + 6f * d, 22f * d) && dist < bestD) {
+                best = n to false
+                bestD = dist
+            }
+        }
+        return best
+    }
+
     Canvas(
         modifier = Modifier
             .fillMaxSize()
+            .clipToBounds()
             .onSizeChanged(onSize)
             .semantics { contentDescription = a11y }
             .pointerInput(Unit) {
-                detectTransformGestures { centroid, pan, zoom, _ ->
-                    val z = camera.zoomAbout(centroid.x, centroid.y, zoom, 0.02f, 8f * d)
-                    onCamera(Camera(z.scale, z.offsetX + pan.x, z.offsetY + pan.y))
-                }
-            }
-            .pointerInput(nodes, hidden, camera) {
-                fun hit(tap: Offset): Pair<GraphNode, Boolean>? {
-                    var best: Pair<GraphNode, Boolean>? = null
-                    var bestD = Float.MAX_VALUE
-                    for (n in nodes) {
-                        val p = layout[n.id] ?: continue
-                        val c = Offset(camera.toScreenX(p.x), camera.toScreenY(p.y))
-                        val r = radii[n.id] ?: continue
-                        if (hidden[n.id] != null) {
-                            val bc = Offset(c.x + r * 0.85f, c.y + r * 0.85f)
-                            if ((tap - bc).getDistance() <= 16.dp.toPx()) return n to true
+                // Drag pans, pinch zooms about the fingers, a fast drag keeps gliding.
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    fling[0]?.cancel()
+                    val velocity = VelocityTracker()
+                    velocity.addPointerInputChange(down)
+                    var zoom = 1f
+                    var pan = Offset.Zero
+                    var moving = false
+                    var pinched = false
+                    val slop = viewConfiguration.touchSlop
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        if (event.changes.any { it.isConsumed }) break
+                        val pressed = event.changes.count { it.pressed }
+                        if (pressed == 0) break
+                        val z = event.calculateZoom()
+                        val p = event.calculatePan()
+                        if (!moving) {
+                            zoom *= z
+                            pan += p
+                            val spread = event.calculateCentroidSize(useCurrent = false)
+                            if (abs(1 - zoom) * spread > slop || pan.getDistance() > slop) moving = true
                         }
-                        val dist = (tap - c).getDistance()
-                        // At least a fingertip, whatever the node's size.
-                        if (dist <= maxOf(r + 6.dp.toPx(), 24.dp.toPx()) && dist < bestD) {
-                            best = n to false
-                            bestD = dist
+                        if (moving) {
+                            val centroid = event.calculateCentroid(useCurrent = true)
+                            if (centroid != Offset.Unspecified && (z != 1f || p != Offset.Zero)) {
+                                latestOnCamera(latestCamera().transform(centroid.x, centroid.y, p.x, p.y, z, minScale, maxScale))
+                            }
+                            event.changes.forEach { if (it.positionChanged()) it.consume() }
+                        }
+                        if (pressed > 1) pinched = true
+                        event.changes.firstOrNull { it.id == down.id }?.let { velocity.addPointerInputChange(it) }
+                    }
+                    if (moving && !pinched) {
+                        val v = velocity.calculateVelocity()
+                        var vx = v.x
+                        var vy = v.y
+                        if (vx * vx + vy * vy > 400f * d * 400f * d) {
+                            fling[0] = scope.launch {
+                                var last = withFrameNanos { it }
+                                while (vx * vx + vy * vy > 30f * d * 30f * d) {
+                                    val now = withFrameNanos { it }
+                                    val dt = (now - last) / 1e9f
+                                    last = now
+                                    latestOnCamera(latestCamera().panBy(vx * dt, vy * dt))
+                                    val decay = exp(-4.5f * dt)
+                                    vx *= decay
+                                    vy *= decay
+                                }
+                            }
                         }
                     }
-                    return best
                 }
+            }
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onTap = { tap ->
                         val h = hit(tap)
                         when {
-                            h == null -> onSelect(null)
-                            h.second -> onExpand(h.first.id)
-                            else -> onSelect(h.first.id)
+                            h == null -> latestOnSelect(null)
+                            h.second -> latestOnExpand(h.first.id)
+                            else -> latestOnSelect(h.first.id)
                         }
                     },
                     onDoubleTap = { tap ->
-                        val h = hit(tap)
-                        if (h != null && !h.second) onSelect(h.first.id)
-                        else onMove(camera.zoomAbout(tap.x, tap.y, 2f, 0.02f, 8f * d))
+                        latestOnMove(latestCamera().zoomAbout(tap.x, tap.y, 2f, minScale, maxScale))
                     },
                 )
             },
     ) {
-        fun at(id: String): Offset? = layout[id]?.let { Offset(camera.toScreenX(it.x), camera.toScreenY(it.y)) }
-        val dim = 0.18f
+        val cam = camera()
+        val z = cam.scale / d
+        val look = nodeLook(z)
+        val small = look.sizeFactor.coerceAtMost(1f)
+        fun at(id: String): Offset? = layout[id]?.let { Offset(cam.toScreenX(it.x), cam.toScreenY(it.y)) }
+        fun rad(id: String): Float = drawnRadiusDp(radii[id] ?: 0f, z) * d
+        val margin = 60f * d
+        fun onScreen(c: Offset) = c.x > -margin && c.y > -margin && c.x < size.width + margin && c.y < size.height + margin
+        val dim = 0.2f
 
         // Lines: the quiet ones first, then the ones touching the focus, contradictions on top.
         val ordered = visibleEdges.sortedBy {
@@ -667,48 +784,63 @@ private fun GraphCanvas(
         for (edge in ordered) {
             val a = at(edge.source) ?: continue
             val b = at(edge.target) ?: continue
+            // Both ends off the same side of the screen: nothing of it shows.
+            if ((a.x < 0 && b.x < 0) || (a.y < 0 && b.y < 0) ||
+                (a.x > size.width && b.x > size.width) || (a.y > size.height && b.y > size.height)
+            ) continue
             val style = edgeStyle(edge.kind)
-            val lit = selected == null || edge.source == selected || edge.target == selected
+            val focus = selected != null && (edge.source == selected || edge.target == selected)
+            val lit = selected == null || focus
             val base = when {
                 style.danger -> colors.danger
                 edge.kind == "depends_on" -> colors.claim
                 edge.kind == "mentions" -> colors.entity
                 edge.kind == "in_mission" -> muted
-                else -> ink.copy(alpha = 0.75f)
+                else -> ink
             }
-            val alpha = if (lit) (if (edge.kind == "in_mission" || edge.kind == "mentions") 0.55f else 0.9f) else dim * 0.8f
+            val alpha = when {
+                !lit -> dim * 0.7f
+                focus -> 1f
+                edge.kind == "in_mission" || edge.kind == "mentions" -> 0.75f
+                else -> 0.85f
+            }
             drawGraphEdge(
-                a, b, radii[edge.source] ?: 0f, radii[edge.target] ?: 0f, style, base.copy(alpha = alpha), d,
-                widthScale = if (selected != null && lit) 1.3f else 1f,
+                a, b, rad(edge.source), rad(edge.target), style, base.copy(alpha = alpha), d,
+                widthScale = (if (focus) 1.7f else 1f) * (if (look.icons) 1f else 0.7f),
+                arrows = look.icons,
             )
         }
 
         // Contradictions get a mark in the middle, so they read without colour.
-        for (edge in ordered) {
-            if (edge.kind != "contradicts") continue
-            val a = at(edge.source) ?: continue
-            val b = at(edge.target) ?: continue
-            val lit = selected == null || edge.source == selected || edge.target == selected
-            val mid = Offset((a.x + b.x) / 2, (a.y + b.y) / 2)
-            val alpha = if (lit) 1f else 0.3f
-            drawCircle(colors.danger.copy(alpha = alpha), 9.dp.toPx(), mid)
-            val t = measurer.measure("≠", badgeStyle.copy(fontSize = 13.sp), maxLines = 1)
-            drawText(t, color = colors.onNode, topLeft = Offset(mid.x - t.size.width / 2f, mid.y - t.size.height / 2f))
+        if (look.badges) {
+            for (edge in ordered) {
+                if (edge.kind != "contradicts") continue
+                val a = at(edge.source) ?: continue
+                val b = at(edge.target) ?: continue
+                val lit = selected == null || edge.source == selected || edge.target == selected
+                val mid = Offset((a.x + b.x) / 2, (a.y + b.y) / 2)
+                if (!onScreen(mid)) continue
+                val alpha = if (lit) 1f else 0.3f
+                drawCircle(colors.danger.copy(alpha = alpha), 9.dp.toPx(), mid)
+                val t = measurer.measure("≠", badgeStyle.copy(fontSize = 13.sp), maxLines = 1)
+                drawText(t, color = colors.onNode, topLeft = Offset(mid.x - t.size.width / 2f, mid.y - t.size.height / 2f))
+            }
         }
 
         // Words on the lines around the focus.
-        if (selected != null) {
+        if (selected != null && look.icons) {
             for (edge in ordered) {
                 if (edge.source != selected && edge.target != selected) continue
                 val a = at(edge.source) ?: continue
                 val b = at(edge.target) ?: continue
-                if ((a - b).getDistance() < 90.dp.toPx()) continue
+                if ((a - b).getDistance() < rad(edge.source) + rad(edge.target) + 80.dp.toPx()) continue
                 val mid = Offset((a.x + b.x) / 2, (a.y + b.y) / 2 - (if (edge.kind == "contradicts") 20.dp.toPx() else 0f))
+                if (!onScreen(mid)) continue
                 val t = measurer.measure(edgeKindChipName(edge.kind), labelStyle, maxLines = 1)
                 val w = t.size.width + 10.dp.toPx()
                 val h = t.size.height + 2.dp.toPx()
                 drawRoundRect(
-                    surface.copy(alpha = 0.9f), Offset(mid.x - w / 2, mid.y - h / 2),
+                    surface.copy(alpha = 0.92f), Offset(mid.x - w / 2, mid.y - h / 2),
                     androidx.compose.ui.geometry.Size(w, h), androidx.compose.ui.geometry.CornerRadius(h / 2),
                 )
                 drawText(t, color = if (edgeStyle(edge.kind).danger) colors.danger else muted, topLeft = Offset(mid.x - t.size.width / 2f, mid.y - t.size.height / 2f))
@@ -718,7 +850,8 @@ private fun GraphCanvas(
         // Nodes.
         for (node in nodes) {
             val c = at(node.id) ?: continue
-            val r = radii[node.id] ?: continue
+            if (!onScreen(c)) continue
+            val r = rad(node.id)
             val shape = nodeShape(node.kind)
             val status: ClaimStatus? = index.status[node.id]
             val lit = around == null || node.id in around
@@ -727,60 +860,92 @@ private fun GraphCanvas(
             val kindColor = colors.kind(node.kind)
 
             if (node.id == selected) {
-                drawRing(shape, c, r, 9.dp.toPx(), primary, 3.dp.toPx(), null)
+                drawRing(shape, c, r, maxOf(9f * small, 4f) * d, primary, 3.dp.toPx(), null)
             }
             // The warning ring sits outside the state outline: two rings means "look at this".
-            if (status?.warning == true) {
-                drawRing(shape, c, r, 8.dp.toPx(), colors.warning.copy(alpha = alpha), 3.dp.toPx(), null)
+            if (status?.warning == true && look.icons) {
+                drawRing(shape, c, r, 8f * small * d, colors.warning.copy(alpha = alpha), 3f * small * d, null)
             }
             drawPath(nodePath(shape, c, r), surface.copy(alpha = alpha))
             drawPath(nodePath(shape, c, r), kindColor.copy(alpha = alpha), style = Fill)
-            if (status != null) {
-                drawRing(shape, c, r, 4.dp.toPx(), kindColor.copy(alpha = alpha), 1.75f * d, outlineEffect(status.outline, d))
+            if (status != null && look.icons) {
+                drawRing(shape, c, r, 4f * small * d, kindColor.copy(alpha = alpha), 1.75f * d, outlineEffect(status.outline, d))
             }
-            drawIcon(icons.forNode(node), c, r * 1.15f, colors.onNode, alpha)
-            if (status?.warning == true) {
+            if (look.icons) drawIcon(icons.forNode(node), c, r * 1.15f, colors.onNode, alpha)
+            if (status?.warning == true && look.badges) {
                 val bc = Offset(c.x + r * 0.8f, c.y - r * 0.8f)
                 drawCircle(colors.warning, 9.dp.toPx(), bc)
                 drawIcon(if (status.contested) icons.warning else icons.reread, bc, 12.dp.toPx(), Color.White)
             }
-            hidden[node.id]?.let { n ->
-                val bc = Offset(c.x + r * 0.85f, c.y + r * 0.85f)
-                drawCircle(primary, 10.dp.toPx(), bc)
-                val t = measurer.measure("+$n", badgeStyle, maxLines = 1)
-                drawText(t, color = onPrimary, topLeft = Offset(bc.x - t.size.width / 2f, bc.y - t.size.height / 2f))
+            if (look.badges) {
+                hidden[node.id]?.let { n ->
+                    val bc = Offset(c.x + r * 0.85f, c.y + r * 0.85f)
+                    drawCircle(surface, 11.dp.toPx(), bc)
+                    drawCircle(primary, 10.dp.toPx(), bc)
+                    val t = measurer.measure("+$n", badgeStyle, maxLines = 1)
+                    drawText(t, color = onPrimary, topLeft = Offset(bc.x - t.size.width / 2f, bc.y - t.size.height / 2f))
+                }
             }
         }
 
         // Labels: the focus, then what is next to it, then the busiest; none on top of another.
+        // Zoomed out only the most connected get one; zoom in and the rest appear.
         val candidates = ArrayList<LabelCandidate>()
         val texts = HashMap<String, androidx.compose.ui.text.TextLayoutResult>()
         for (node in nodes) {
             if (around != null && node.id !in around) continue
+            val imp = importance[node.id] ?: 0f
+            if (around == null && imp < look.labelImportance) continue
             val c = at(node.id) ?: continue
-            val r = radii[node.id] ?: continue
             if (c.x < -50 || c.y < -50 || c.x > size.width + 50 || c.y > size.height + 50) continue
+            val r = rad(node.id)
             val priority = when {
                 node.id == selected -> 1000f
-                around != null -> 500f
-                else -> 100f * nodeImportance(index.degreeOf(node.id), index.maxDegree) + (if (node.kind == "entity") 10f else 0f)
+                around != null -> 500f + 100f * imp
+                else -> 100f * imp + (if (node.kind == "entity") 10f else 0f)
             }
             val t = measurer.measure(truncateLabel(node.label, if (node.id == selected) 40 else 24), labelStyle, maxLines = 1, overflow = TextOverflow.Ellipsis)
             texts[node.id] = t
-            candidates += LabelCandidate(node.id, c.x, c.y + r + 10.dp.toPx(), t.size.width + 8.dp.toPx(), t.size.height.toFloat(), priority)
+            candidates += LabelCandidate(node.id, c.x, c.y + r + 4.dp.toPx(), t.size.width + 8.dp.toPx(), t.size.height.toFloat(), priority)
         }
-        val obstacles = nodes.mapNotNull { n -> at(n.id)?.let { floatArrayOf(it.x, it.y, (radii[n.id] ?: 0f) + 6.dp.toPx()) } }
-        val shown = pickLabels(candidates, obstacles, limit = 45)
+        val obstacles = nodes.mapNotNull { n -> at(n.id)?.takeIf(::onScreen)?.let { floatArrayOf(it.x, it.y, rad(n.id) + 2.dp.toPx()) } }
+        val shown = pickLabels(candidates, obstacles, limit = if (around != null) maxOf(look.labels, 40) else look.labels)
         for (cand in candidates) {
             if (cand.id !in shown) continue
             val t = texts[cand.id] ?: continue
+            val lit = around == null || cand.id in around
             drawRoundRect(
-                surface.copy(alpha = 0.82f),
+                surface.copy(alpha = 0.85f),
                 Offset(cand.x - cand.width / 2, cand.y - 1.dp.toPx()),
                 androidx.compose.ui.geometry.Size(cand.width, cand.height + 2.dp.toPx()),
                 androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
             )
-            drawText(t, color = ink, topLeft = Offset(cand.x - t.size.width / 2f, cand.y))
+            drawText(t, color = if (lit) ink else muted, topLeft = Offset(cand.x - t.size.width / 2f, cand.y))
+        }
+    }
+}
+
+/** Zoom in, zoom out and fit: the pinch for anyone who cannot or would rather not. */
+@Composable
+private fun ZoomControls(onZoomIn: () -> Unit, onZoomOut: () -> Unit, onFit: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 4.dp,
+        shadowElevation = 4.dp,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f),
+        modifier = modifier,
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            IconButton(onClick = onZoomIn) {
+                Icon(painterResource(R.drawable.ic_lucide_zoom_in), contentDescription = "Zoom in")
+            }
+            IconButton(onClick = onZoomOut) {
+                Icon(painterResource(R.drawable.ic_lucide_zoom_out), contentDescription = "Zoom out")
+            }
+            HorizontalDivider(modifier = Modifier.size(width = 28.dp, height = 1.dp))
+            IconButton(onClick = onFit) {
+                Icon(painterResource(R.drawable.ic_lucide_maximize), contentDescription = "Fit graph to screen")
+            }
         }
     }
 }
