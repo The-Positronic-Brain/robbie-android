@@ -44,4 +44,4 @@ jobs:
           java-version: '21'
       # Also validates the checksum of gradle-wrapper.jar before it runs.
       - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
-      - run: ./gradlew --no-daemon :wearlink:test :core:testDebugUnitTest :wear:testDebugUnitTest :phone:assembleDebug :wear:assembleDebug
+      - run: ./gradlew --no-daemon :wearlink:test :core:testDebugUnitTest :wear:testDebugUnitTest :phone:testDebugUnitTest :phone:assembleDebug :wear:assembleDebug

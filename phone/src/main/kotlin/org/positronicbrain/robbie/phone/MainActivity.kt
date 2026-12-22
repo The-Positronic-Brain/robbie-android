@@ -148,6 +148,8 @@ class MainActivity : ComponentActivity() {
                         loading = state.loading,
                         error = state.error,
                         defaultName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                        scanned = model.scannedPairing,
+                        onScanned = model::scanned,
                         onPair = { baseUrl, code, name ->
                             model.pair(baseUrl, code, name)
                             // Asked here rather than on first launch: a permission prompt

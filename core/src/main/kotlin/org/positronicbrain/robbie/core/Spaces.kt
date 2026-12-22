@@ -1,6 +1,7 @@
 package org.positronicbrain.robbie.core
 
 import java.io.File
+import java.time.Instant
 import java.util.UUID
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -24,6 +25,38 @@ private val WRITING_ROLES = setOf("owner", "editor", "contributor")
 val Space.isWritable: Boolean get() = role in WRITING_ROLES
 
 val Space.isPersonal: Boolean get() = kind == "personal"
+
+/** What people read: a shared space is an organization under its own name, one's own is Personal. */
+val Space.label: String get() = if (isPersonal) "Personal" else name
+
+/** Stored as the graph's choice when the person looks at every organization at once. */
+const val GRAPH_ALL = "all"
+
+/** Personal first, then the organizations from the oldest: the order of selectors and colours. */
+fun List<Space>.inDisplayOrder(): List<Space> = sortedWith(
+    compareBy<Space> { !it.isPersonal }
+        .thenBy { space -> space.createdAt?.let { runCatching { Instant.parse(it) }.getOrNull() } ?: Instant.MAX }
+        .thenBy { it.id },
+)
+
+/**
+ * Which of [palette] colours an organization has, the same in every client. Null for Personal,
+ * which is neutral, and for a space that is not in the list.
+ */
+fun List<Space>.colourIndex(spaceId: String, palette: Int): Int? {
+    val at = inDisplayOrder().filterNot { it.isPersonal }.indexOfFirst { it.id == spaceId }
+    return if (at < 0 || palette <= 0) null else at % palette
+}
+
+/**
+ * The space the graph shows, or null for all of them. [stored] is what was looked at last on this
+ * device; without it, or when it can no longer be seen, Personal.
+ */
+fun graphChoice(spaces: List<Space>, stored: String?): String? {
+    if (stored == GRAPH_ALL && spaces.size > 1) return null
+    val ordered = spaces.inDisplayOrder()
+    return (ordered.firstOrNull { it.id == stored } ?: ordered.firstOrNull())?.id
+}
 
 fun List<Space>.writable(): List<Space> = filter { it.isWritable }
 
@@ -82,6 +115,8 @@ data class AccountData(
     val destination: String? = null,
     /** The space the lists are narrowed to; null means all of them. */
     val viewFilter: String? = null,
+    /** What the graph showed last: a space id, [GRAPH_ALL], or null before the first choice. */
+    val graphSpace: String? = null,
 )
 
 @Serializable
@@ -219,6 +254,7 @@ class AccountStore(
                         // silently move captures to a shared space again.
                         destination = before.destination?.takeIf { it in writable },
                         viewFilter = before.viewFilter?.takeIf { f -> spaces.any { it.id == f } },
+                        graphSpace = before.graphSpace?.takeIf { g -> g == GRAPH_ALL || spaces.any { it.id == g } },
                     )
                     ),
             ),
@@ -243,6 +279,10 @@ class AccountStore(
 
     @Synchronized
     fun chooseViewFilter(spaceId: String?) = update { it.copy(viewFilter = spaceId) }
+
+    /** Null is all of them. */
+    @Synchronized
+    fun chooseGraphSpace(spaceId: String?) = update { it.copy(graphSpace = spaceId ?: GRAPH_ALL) }
 
     private fun update(change: (AccountData) -> AccountData) {
         val book = _book.value
@@ -343,7 +383,7 @@ class AccountSync(
         val personal = me.spaces.firstOrNull { it.isPersonal }?.id
         // What was never given a destination goes to the private space or waits for a choice.
         val fallback = personal?.takeIf { it in writable }
-        val names = (known + me.spaces).associate { it.id to it.name }
+        val names = (known + me.spaces).associate { it.id to it.label }
         val proven = ownedDevices + setOfNotNull(me.deviceId)
 
         // The same pairing, or a device the server says is this person's; a private space has
@@ -353,8 +393,8 @@ class AccountSync(
 
         fun refusal(spaceId: String): String = when {
             spaceId in readable -> "Not sent: you can now only read ${names[spaceId]}."
-            spaceId.isEmpty() -> "Not sent: there is no space you can write to."
-            else -> "Not sent: you no longer have access to ${names[spaceId] ?: "the space it was for"}."
+            spaceId.isEmpty() -> "Not sent: there is nowhere you can save to."
+            else -> "Not sent: you no longer have access to ${names[spaceId] ?: "the organization it was for"}."
         }
 
         // An empty space waits for a choice, unless there is nowhere it could be sent at all.

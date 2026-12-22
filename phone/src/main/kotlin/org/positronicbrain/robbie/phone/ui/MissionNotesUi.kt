@@ -54,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import org.positronicbrain.robbie.core.label
 import org.positronicbrain.robbie.core.ClaimStanding
 import org.positronicbrain.robbie.core.EntitySummary
 import org.positronicbrain.robbie.core.LinkedNoteClaim
@@ -117,7 +118,7 @@ private fun Muted(text: String, modifier: Modifier = Modifier) {
 fun MissionDestination(spaceId: String, missionTitle: String?, modifier: Modifier = Modifier) {
     val space = LocalSpaces.current.firstOrNull { it.id == spaceId }
     val words = listOfNotNull(
-        space?.let { "Saving to ${it.name} · ${audience(it)}" },
+        space?.let { "Saving to ${it.label} · ${audience(it)}" },
         "For ${missionTitle ?: "this mission"}",
     )
     Column(modifier.semantics(mergeDescendants = true) { }) {
@@ -334,7 +335,7 @@ fun EntitiesDialog(
         text = {
             when {
                 entities == null -> Muted("Reading the names…")
-                entities.isEmpty() -> Muted("No people, projects or places are known in this space yet.")
+                entities.isEmpty() -> Muted("No people, projects or places are known here yet.")
                 else -> LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(entities, key = { it.id }) { entity ->
                         Row(
@@ -456,7 +457,7 @@ private fun AddToMissionDialog(missions: List<MissionListItem>, onDismiss: () ->
         title = { Text("Add to a mission") },
         text = {
             if (missions.isEmpty()) {
-                Muted("No other open mission in this note's space.")
+                Muted("No other open mission where this note is.")
             } else {
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
                     items(missions, key = { it.id }) { mission ->

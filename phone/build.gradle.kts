@@ -33,6 +33,8 @@ android {
     buildFeatures { compose = true }
 }
 
+apply(from = rootProject.file("gradle/release-signing.gradle"))
+
 dependencies {
     implementation(project(":core"))
     implementation(project(":wearlink"))
@@ -56,5 +58,17 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     debugImplementation(libs.androidx.compose.ui.tooling)
 
+    // Reading the pairing QR: on the phone, offline, without Google Play services.
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing.core)
+
     testImplementation(libs.junit)
+
+    // Not used directly. Play services brings fragment 1.0, which breaks the permission
+    // request API and stops the release build's lint.
+    constraints {
+        implementation(libs.androidx.fragment)
+    }
 }

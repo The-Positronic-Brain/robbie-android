@@ -34,6 +34,8 @@ android {
     buildFeatures { compose = true }
 }
 
+apply(from = rootProject.file("gradle/release-signing.gradle"))
+
 dependencies {
     // Protocol and queue bookkeeping only. Not :core: the watch holds no credentials and has no
     // use for the Keystore, Room or the HTTP client it carries.

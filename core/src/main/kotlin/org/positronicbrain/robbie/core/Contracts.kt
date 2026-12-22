@@ -32,6 +32,7 @@ data class Space(
     /** `personal`, or a shared kind. Absent is read as shared: never assume private. */
     val kind: String = "project",
     val role: String = "reader",
+    @SerialName("created_at") val createdAt: String? = null,
 )
 
 @Serializable
@@ -717,7 +718,7 @@ fun graphNodeName(kind: String): String = when (kind) {
 /** What an entity is, from its `detail`: person, organization, project or place. */
 fun entityKindName(detail: String?): String = when (detail) {
     "person" -> "Person"
-    "organization" -> "Organization"
+    "organization" -> "Company or group"
     "project" -> "Project"
     "place" -> "Place"
     else -> detail ?: "Named"

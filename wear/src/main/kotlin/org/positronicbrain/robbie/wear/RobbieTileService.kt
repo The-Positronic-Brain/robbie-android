@@ -1,6 +1,8 @@
 package org.positronicbrain.robbie.wear
 
 import android.content.Context
+import androidx.annotation.OptIn
+import androidx.wear.protolayout.expression.ProtoLayoutExperimental
 import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.ActionBuilders
 import androidx.wear.protolayout.ColorBuilders.argb
@@ -100,6 +102,8 @@ class RobbieTileService : TileService() {
                 )
                 .build()
 
+        // The medium weight is still marked experimental in ProtoLayout.
+        @OptIn(ProtoLayoutExperimental::class)
         private fun buildLayout(
             context: Context,
             request: RequestBuilders.TileRequest,

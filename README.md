@@ -31,8 +31,8 @@ had every problem the rule exists to prevent: revoking a lost phone meant revoki
 the token did not meaningfully expire, and it sat in preferences as the whole credential.
 
 Now the phone generates a **P-256 key pair in the Android Keystore** and sends only the public
-half, redeeming a single-use pairing code from `pnpm dev:pair` or the web workspace's Inbox
-page. Every session after that is a signature over a nonce the server chose. The private key
+half, redeeming a single-use pairing code from `pnpm dev:pair` or the web app's "Pair a
+device". Every session after that is a signature over a nonce the server chose. The private key
 cannot be read out of the process, the access token lasts an hour, and the device is revoked on
 its own without touching anything else the person is signed in to.
 
@@ -328,20 +328,45 @@ behaviour it guards was correct. Widen the literal: `20_000L`.
 
 ### Connecting to your server
 
-Get a token on the machine running the Brain Server:
+In the web app, open the account menu and choose **Pair a device**. On the phone, press **Scan
+QR code**, point it at the screen, check the address it shows and press **Connect**. The address
+and code can also be typed. A code works once and expires after a few minutes.
 
-```bash
-pnpm dev:token alice
-```
-
-Then enter your server's address, that token, and the organization id. Sign-in is the same
-development stopgap as every other client — §7.5 specifies OIDC with PKCE and that provider is
-not wired up anywhere yet.
+The QR holds `robbie://pair?v=1&server=<origin>&code=<code>`. The app reads it only through its
+own scanner: it declares no link handler, so a `robbie://` link from another app does nothing.
+Scanning runs on the phone, with no network and no Google Play services. The camera is asked
+for when the button is pressed and is not required to install the app.
 
 **Debug builds allow plain HTTP** so they can reach a server on your local network. Release
-builds do not: `src/main/res/xml/network_security_config.xml` requires HTTPS, and
+builds do not, and say so: `src/main/res/xml/network_security_config.xml` requires HTTPS, and
 `src/debug/.../network_security_config.xml` overrides it for development only. On an emulator
 the host machine is `http://10.0.2.2:8080`.
+
+## Organizations
+
+A shared space is shown as an **organization**; your own space is **Personal**. The button above
+the record button says where the next recording goes, and the choice is remembered.
+Organizations are created and managed in the web app. **Connections** shows one organization at
+a time (or all of them, each in its own colour and under its name), remembered on the phone.
+
+## Release builds
+
+```sh
+./gradlew :phone:assembleRelease :wear:assembleRelease
+```
+
+The APKs are signed when these are set, as Gradle properties (in `~/.gradle/gradle.properties`,
+never in the repository) or environment variables, and unsigned otherwise:
+
+| Name | Value |
+| --- | --- |
+| `ROBBIE_KEYSTORE_FILE` | path to the keystore |
+| `ROBBIE_KEYSTORE_PASSWORD` | its password |
+| `ROBBIE_KEY_ALIAS` | the key's alias |
+| `ROBBIE_KEY_PASSWORD` | the key's password, if it differs from the keystore's |
+
+Phone and watch must be signed with the same key, or they cannot pair with each other. Keep
+that key: an update signed with another one cannot be installed over the app.
 
 ## Not built yet
 
@@ -411,6 +436,10 @@ transfer, the microphone service with the screen off, and the phone-side receive
 exercised on hardware.
 
 ## Notices
+
+The pairing scanner uses [ZXing](https://github.com/zxing/zxing) core and
+[Android CameraX](https://developer.android.com/jetpack/androidx/releases/camera), both under
+the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0).
 
 The phone's and the watch's icons (`phone/src/main/res/drawable/ic_lucide_*.xml`,
 `wear/src/main/res/drawable/ic_lucide_*.xml`) are

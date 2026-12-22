@@ -2,6 +2,14 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.Settings
+import android.security.NetworkSecurityPolicy
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +23,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import org.positronicbrain.robbie.core.PairingQr
+import org.positronicbrain.robbie.core.insecureServerProblem
+import org.positronicbrain.robbie.core.typedServerAddress
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -46,7 +64,7 @@ import androidx.compose.ui.unit.sp
  * a *person's* session, pasted into a device, which §7.5 forbids in as many words. It also
  * asked someone to type a UUID on a phone keyboard.
  *
- * Now: an address and a twenty-character code. The phone generates its own key pair, keeps the
+ * Now: scan the QR code the web app shows, or type an address and a twenty-character code. The phone generates its own key pair, keeps the
  * private half in the hardware keystore, and sends only the public half. Nothing secret is ever
  * typed, the code stops working the moment it is used, and this device can be revoked on its
  * own without touching the person's other sessions.
@@ -56,11 +74,61 @@ fun PairScreen(
     loading: Boolean,
     error: String?,
     defaultName: String,
+    /** A code just read from the camera, waiting for the person to confirm. Held in memory only. */
+    scanned: PairingQr?,
+    onScanned: (PairingQr?) -> Unit,
     onPair: (baseUrl: String, code: String, name: String) -> Unit,
 ) {
     var server by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var name by remember { mutableStateOf(defaultName) }
+    var scanning by rememberSaveable { mutableStateOf(false) }
+    var cameraProblem by remember { mutableStateOf<CameraProblem?>(null) }
+    var addressProblem by remember { mutableStateOf<String?>(null) }
+
+    val context = LocalContext.current
+    val cleartextAllowed = { host: String ->
+        NetworkSecurityPolicy.getInstance().isCleartextTrafficPermitted(host)
+    }
+    val askForCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        scanning = granted
+        cameraProblem = if (granted) null else CameraProblem.REFUSED
+    }
+    fun scan() {
+        when {
+            !context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY) ->
+                cameraProblem = CameraProblem.NONE
+            context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED -> {
+                cameraProblem = null
+                scanning = true
+            }
+            else -> askForCamera.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    if (scanning) {
+        QrScanner(
+            onFound = {
+                scanning = false
+                addressProblem = null
+                onScanned(it)
+            },
+            onClose = { scanning = false },
+        )
+        return
+    }
+
+    scanned?.let { qr ->
+        ConfirmServer(
+            qr = qr,
+            refusal = insecureServerProblem(qr.server, cleartextAllowed),
+            onCancel = { onScanned(null) },
+            onConnect = {
+                onScanned(null)
+                onPair(qr.server, qr.code, name)
+            },
+        )
+    }
 
     Column(
         modifier = Modifier
@@ -93,11 +161,66 @@ fun PairScreen(
         )
         KindsStrip()
 
+        Button(
+            onClick = ::scan,
+            enabled = !loading,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 64.dp),
+        ) {
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(20.dp),
+                    strokeWidth = 2.dp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(12.dp))
+                Text("Connecting…", style = MaterialTheme.typography.titleMedium)
+            } else {
+                Text("Scan QR code", style = MaterialTheme.typography.titleMedium)
+            }
+        }
+        Text(
+            "On your computer, open Robbie, then the account menu, then \"Pair a device\". " +
+                "Point this phone at the QR code it shows.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+        )
+
+        cameraProblem?.let { problem ->
+            Notice(
+                when (problem) {
+                    CameraProblem.REFUSED ->
+                        "Without the camera the code cannot be scanned. It is only used to read " +
+                            "that code. You can allow it in Settings, or type the address and code below."
+                    CameraProblem.NONE -> "This phone has no camera. Type the address and code below."
+                },
+            )
+            if (problem == CameraProblem.REFUSED) {
+                TextButton(
+                    onClick = {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null),
+                            ),
+                        )
+                    },
+                ) { Text("Open Settings") }
+            }
+        }
+        (addressProblem ?: error)?.let { Notice(it) }
+
+        Text(
+            "Or type it",
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.padding(top = 8.dp).semantics { heading() },
+        )
+
         OutlinedTextField(
             value = server,
             onValueChange = { server = it },
             label = { Text("Server address") },
-            placeholder = { Text("http://192.168.1.20:8080") },
+            placeholder = { Text("https://robbie.example.org") },
             singleLine = true,
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Uri,
@@ -136,55 +259,70 @@ fun PairScreen(
             modifier = Modifier.fillMaxWidth(),
         )
 
-        if (error != null) {
-            Card(
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                ),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    error,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                    modifier = Modifier.padding(12.dp),
-                )
-            }
-        }
-
-        Button(
-            onClick = { onPair(server, code, name) },
+        OutlinedButton(
+            onClick = {
+                val address = typedServerAddress(server)
+                addressProblem = insecureServerProblem(address, cleartextAllowed)
+                if (addressProblem == null) onPair(address, code, name)
+            },
             enabled = !loading && server.isNotBlank() && code.isNotBlank(),
             modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
         ) {
-            if (loading) {
-                CircularProgressIndicator(
-                    modifier = Modifier.height(18.dp),
-                    strokeWidth = 2.dp,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                )
-            } else {
-                Text("Pair this phone")
-            }
+            Text("Pair this phone")
         }
 
-        Card(modifier = Modifier.fillMaxWidth()) {
-            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Where the code comes from", style = MaterialTheme.typography.titleSmall)
-                Text(
-                    "In the web app, open the account menu and choose \"Pair a device\". " +
-                        "It shows the address and a code.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "It works once and expires in ten minutes. This phone's key stays in its " +
-                        "hardware keystore and never leaves it — only the public half is sent.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Text(
+            "A code works once and expires after a few minutes. This phone's key stays in its " +
+                "hardware keystore and never leaves it: only the public half is sent.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
+}
+
+private enum class CameraProblem { REFUSED, NONE }
+
+@Composable
+private fun Notice(text: String) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onErrorContainer,
+            modifier = Modifier.padding(12.dp),
+        )
+    }
+}
+
+/** Nothing has been sent yet: the address is read by the person first. */
+@Composable
+private fun ConfirmServer(qr: PairingQr, refusal: String?, onCancel: () -> Unit, onConnect: () -> Unit) {
+    val address = qr.server.substringAfter("://")
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text(if (refusal == null) "Connect to $address?" else "Cannot connect to $address") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(qr.server, fontFamily = FontFamily.Monospace)
+                when {
+                    refusal != null -> Text(refusal)
+                    !qr.isHttps -> Text(
+                        "Warning: this address does not use https. Others on the network can read " +
+                            "what you send. Continue only on a network you trust.",
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    else -> Text("Continue only if this is your own Robbie server.")
+                }
+            }
+        },
+        confirmButton = {
+            if (refusal == null) TextButton(onClick = onConnect) { Text("Connect") }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Cancel") } },
+    )
 }
 
 /** The four kinds in a row, as a first look at the map's vocabulary. Decorative. */

@@ -8,6 +8,9 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import android.os.SystemClock
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
@@ -32,7 +35,10 @@ import org.positronicbrain.robbie.core.AudioEvidenceDetail
 import org.positronicbrain.robbie.core.Belief
 import org.positronicbrain.robbie.core.BeliefGraph
 import org.positronicbrain.robbie.core.GraphPoint
-import org.positronicbrain.robbie.core.layoutGraph
+import org.positronicbrain.robbie.core.PairingQr
+import org.positronicbrain.robbie.core.graphChoice
+import org.positronicbrain.robbie.core.inDisplayOrder
+import org.positronicbrain.robbie.core.layoutBySpace
 import org.positronicbrain.robbie.core.SearchHit
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
@@ -107,8 +113,8 @@ import org.positronicbrain.robbie.phone.sync.UploadWorker
 private const val RESUME_REFRESH_MS = 60_000L
 private const val SEARCH_DEBOUNCE_MS = 300L
 private const val VERIFY_OPENED_MS = 60 * 60_000L
-private const val CANNOT_WRITE_MISSION = "You can no longer write to this mission's space."
-private const val NOWHERE_TO_WRITE = "You can only read your spaces, so there is nowhere to save this."
+private const val CANNOT_WRITE_MISSION = "You can no longer write to this mission's organization."
+private const val NOWHERE_TO_WRITE = "You can only read, so there is nowhere to save this."
 
 /** [running] and [reportFor] are space ids. */
 data class RereadState(
@@ -127,6 +133,8 @@ data class NotesState(
     val destination: Space? = null,
     /** The space the lists are narrowed to, null for all. Never affects capture. */
     val viewFilter: String? = null,
+    /** The one space the graph shows; null is all of them. */
+    val graphSpace: String? = null,
     val queued: List<OutboxNote> = emptyList(),
     /** Watch notes recorded while nobody was paired, waiting for someone to say they are theirs. */
     val unownedWatchNotes: List<WatchHandoff.Unowned> = emptyList(),
@@ -452,6 +460,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             spaces = book.spaces,
             destination = book.destination,
             viewFilter = book.viewFilter,
+            graphSpace = graphChoice(book.spaces, book.data.graphSpace),
             notes = state.notes.filter { seen(it.spaceId) },
             noteTotals = state.noteTotals.filterKeys { seen(it) },
             allNotes = state.allNotes.copy(
@@ -482,6 +491,19 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         queryChanged()
         if (_state.value.allNotes.opened) reloadNotes()
     }
+
+    /** Which space the graph shows, remembered on this phone; null is all of them. */
+    fun chooseGraphSpace(spaceId: String?) {
+        app.accounts.chooseGraphSpace(spaceId)
+        _state.value = _state.value.copy(
+            graphSpace = graphChoice(app.accounts.book.value.spaces, app.accounts.book.value.data.graphSpace),
+            graph = null,
+            graphLayout = emptyMap(),
+        )
+        loadGraph()
+    }
+
+    private var graphRequest = 0
 
     private fun targetNow(): CaptureTarget? = app.accounts.captureTarget(app.credentials.load()?.deviceId)
 
@@ -807,6 +829,17 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         app.cacheIfCurrent(started, write = write)
 
     /**
+     * A pairing QR waiting to be confirmed. Here so it survives a rotation, and nowhere that
+     * is written to disk: the code is a secret.
+     */
+    var scannedPairing by mutableStateOf<PairingQr?>(null)
+        private set
+
+    fun scanned(qr: PairingQr?) {
+        scannedPairing = qr
+    }
+
+    /**
      * Pair this phone with a Brain Server (spec §7.5).
      *
      * The code is single-use and short-lived, so the failure people will actually hit is a
@@ -867,6 +900,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             app.clearPairingCache()
             sent.forEach { commands.delete(it.clientCommandId) }
         }
+        scannedPairing = null
         _state.value = NotesState(paired = false)
     }
 
@@ -1423,7 +1457,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             }
             onResult(null)
             if (to!!.spaceId.isEmpty() && !isUnresolvedOwner(to.accountId)) {
-                _state.value = _state.value.copy(message = "Saved on this phone. Choose a space for it to be sent.")
+                _state.value = _state.value.copy(message = "Saved on this phone. Choose where to save it so it can be sent.")
                 return@launch
             }
 
@@ -1662,21 +1696,26 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     fun loadGraph() {
         val started = pairing
         val client = app.client() ?: return
+        val request = ++graphRequest
         viewModelScope.launch {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingGraph = true)
             try {
                 val scope = syncedSpaces(client, started) ?: return@launch
-                val spaces = scope.ids
+                val book = app.accounts.book.value
+                val chosen = graphChoice(book.spaces, book.data.graphSpace)
+                // Asked for one organization, the server's limit is all that organization's.
+                val spaces = scope.ids.filter { chosen == null || it == chosen }
                 val graph = if (spaces.isEmpty()) BeliefGraph() else client.beliefGraph(spaces)
                 val layout = withContext(Dispatchers.Default) {
                     // Shaped like the screen it is seen on (less the bars), so a phone held upright
                     // is filled top to bottom instead of showing a square in the middle.
                     val metrics = app.resources.displayMetrics
                     val aspect = (metrics.heightPixels * 0.78f) / metrics.widthPixels.coerceAtLeast(1)
-                    layoutGraph(graph.nodes, graph.edges, aspect = aspect)
+                    layoutBySpace(graph.nodes, graph.edges, book.spaces.inDisplayOrder().map { it.id }, aspect = aspect)
                 }
-                if (started != pairing) return@launch
+                // Another space was picked meanwhile: that request's answer is the one to show.
+                if (started != pairing || request != graphRequest) return@launch
                 if (!current(started, scope)) {
                     _state.value = _state.value.copy(loadingGraph = false)
                     return@launch
@@ -1688,7 +1727,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     error = null,
                 )
             } catch (error: Exception) {
-                if (started != pairing) return@launch
+                if (started != pairing || request != graphRequest) return@launch
                 _state.value = _state.value.copy(
                     loadingGraph = false,
                     error = error.message ?: "Could not reach the Brain Server.",
@@ -1744,7 +1783,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     // A null [sent] speaks for itself, by offering Undo.
                     sent == null -> _state.value.message
                     result.sent > 0 -> sent
-                    owned.spaceId.isEmpty() -> "Saved on this phone. Choose a space for it to be sent."
+                    owned.spaceId.isEmpty() -> "Saved on this phone. Choose where to save it so it can be sent."
                     else -> "Saved on this phone. It will reach the brain when there is signal."
                 },
                 error = refusedReason,
@@ -1761,7 +1800,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             "The brain did not accept this phone as a person for that. ${error.problem.detail.orEmpty()}".trim()
         error is BrainError && error.status == 409 ->
             "The mission changed somewhere else in the meantime. Showing the latest; try again."
-        error is BrainError && error.status == 404 -> "That mission is gone, or not in a space this phone can see."
+        error is BrainError && error.status == 404 -> "That mission is gone, or in an organization this phone cannot see."
         else -> error.message ?: "Could not reach the Brain Server."
     }
 

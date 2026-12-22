@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.positronicbrain.robbie.core.Space
 import org.positronicbrain.robbie.core.isPersonal
+import org.positronicbrain.robbie.core.label
 import org.positronicbrain.robbie.core.offersDestinationChoice
 import org.positronicbrain.robbie.core.showsSpaces
 import org.positronicbrain.robbie.core.writable
@@ -71,13 +72,15 @@ fun DestinationChip(
     val spaces = LocalSpaces.current
     if (!offersDestinationChoice(spaces)) return
     var open by remember { mutableStateOf(false) }
-    val words = destination?.let { "${it.name} · ${audience(it)}" }
+    val words = destination?.let { "${it.label} · ${audience(it)}" }
     SpaceChip(
         icon = destination?.let(::spaceIcon),
-        label = words ?: if (locked) "Choose a space afterwards" else "Choose a space",
+        label = destination?.let { "Save to ${it.label}" } ?: if (locked) "Choose where afterwards" else "Choose where to save",
+        // On its own line, so that a long name never pushes "Shared" out of sight.
+        detail = destination?.let(::audience),
         description = when {
-            words == null && locked -> "Recording. It stays on this phone until you choose a space"
-            words == null -> "No space chosen. Tap to choose"
+            words == null && locked -> "Recording. It stays on this phone until you choose where to save it"
+            words == null -> "Nowhere chosen yet. Tap to choose"
             locked -> "Recording into $words"
             else -> "Saving to $words. Tap to change"
         },
@@ -102,7 +105,7 @@ fun DestinationChip(
 fun ChooseSpaceButton(onChoose: (String) -> Unit) {
     val spaces = LocalSpaces.current
     var open by remember { mutableStateOf(false) }
-    TextButton(onClick = { open = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Choose space") }
+    TextButton(onClick = { open = true }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Choose where") }
     if (open) {
         SpaceSheet(
             title = "Send this to",
@@ -128,7 +131,7 @@ fun SpaceFilterChip(
     if (!showsSpaces(spaces)) return
     var open by remember { mutableStateOf(false) }
     val chosen = spaces.firstOrNull { it.id == filter }
-    val words = chosen?.name ?: ALL_SPACES
+    val words = chosen?.label ?: ALL_SPACES
     val description = "Showing $words. Tap to change"
     if (amongChips) {
         FilterChip(
@@ -173,7 +176,7 @@ fun SpaceTag(spaceId: String?, modifier: Modifier = Modifier) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
         modifier = modifier.clearAndSetSemantics {
-            contentDescription = "In ${space.name}, ${audience(space)}"
+            contentDescription = "In ${space.label}, ${audience(space)}"
         },
     ) {
         Icon(
@@ -184,7 +187,7 @@ fun SpaceTag(spaceId: String?, modifier: Modifier = Modifier) {
         )
         Spacer(Modifier.width(4.dp))
         Text(
-            space.name,
+            space.label,
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
@@ -193,7 +196,7 @@ fun SpaceTag(spaceId: String?, modifier: Modifier = Modifier) {
     }
 }
 
-private const val ALL_SPACES = "All spaces"
+private const val ALL_SPACES = "All organizations"
 
 @Composable
 private fun SpaceChip(
@@ -203,6 +206,7 @@ private fun SpaceChip(
     enabled: Boolean,
     onClick: () -> Unit,
     modifier: Modifier,
+    detail: String? = null,
 ) {
     Surface(
         onClick = onClick,
@@ -223,13 +227,22 @@ private fun SpaceChip(
                 Icon(painterResource(icon), contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
             }
-            Text(
-                label,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(Modifier.weight(1f, fill = false).padding(vertical = 6.dp)) {
+                Text(
+                    label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = if (detail == null) 1 else 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                detail?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
         }
     }
 }
@@ -252,8 +265,14 @@ private fun SpaceSheet(
             )
             if (allLabel != null) SheetRow(null, allLabel, null, selected == null) { onPick(null) }
             options.forEach { space ->
-                SheetRow(spaceIcon(space), space.name, audience(space), selected == space.id) { onPick(space.id) }
+                SheetRow(spaceIcon(space), space.label, audience(space), selected == space.id) { onPick(space.id) }
             }
+            Text(
+                "Organizations are created and managed in the web app.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+            )
         }
     }
 }

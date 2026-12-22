@@ -1,0 +1,32 @@
+// Release signing for :phone and :wear, from Gradle properties or environment variables. The
+// keystore and its passwords stay outside the repository. Without them the release APK is
+// unsigned. Both apps use the same key: the Wearable Data Layer only pairs them that way.
+def setting = { String name ->
+    def value = providers.gradleProperty(name).orElse(providers.environmentVariable(name)).orNull
+    value?.trim() ? value : null
+}
+
+def keystore = setting('ROBBIE_KEYSTORE_FILE')
+if (keystore != null) {
+    def storeSecret = setting('ROBBIE_KEYSTORE_PASSWORD')
+    def alias = setting('ROBBIE_KEY_ALIAS')
+    if (storeSecret == null || alias == null) {
+        throw new GradleException(
+            'ROBBIE_KEYSTORE_FILE is set: ROBBIE_KEYSTORE_PASSWORD and ROBBIE_KEY_ALIAS are needed too.')
+    }
+    android {
+        signingConfigs {
+            release {
+                storeFile = rootProject.file(keystore)
+                storePassword = storeSecret
+                keyAlias = alias
+                keyPassword = setting('ROBBIE_KEY_PASSWORD') ?: storeSecret
+            }
+        }
+        buildTypes {
+            release {
+                signingConfig = signingConfigs.release
+            }
+        }
+    }
+}

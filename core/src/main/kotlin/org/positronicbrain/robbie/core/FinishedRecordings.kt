@@ -124,7 +124,7 @@ class FinishedRecordings(
                 recordedAtEpochMs = note.startedAtEpochMs,
                 missionId = note.missionId,
                 state = if (refused) OutboxNote.STATE_REFUSED else OutboxNote.STATE_PENDING,
-                lastError = if (refused) "Not sent: you can no longer write to that space." else null,
+                lastError = if (refused) "Not sent: you can no longer write to that organization." else null,
             ),
         )
         sidecar(file).delete()

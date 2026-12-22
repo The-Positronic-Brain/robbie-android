@@ -111,6 +111,36 @@ fun layoutGraph(
     }
 }
 
+/** Room left between two organizations, enough for the name written above the lower one. */
+const val LAYOUT_SPACE_GAP_DP = 160f
+
+/**
+ * [layoutGraph] for each space on its own, stacked from the top in [spaceOrder] (any other space
+ * after those), so that what belongs to one organization is never mixed into another.
+ */
+fun layoutBySpace(
+    nodes: List<GraphNode>,
+    edges: List<GraphEdge>,
+    spaceOrder: List<String>,
+    aspect: Float = 1f,
+): Map<String, GraphPoint> {
+    val groups = nodes.groupBy { it.spaceId }
+    if (groups.size <= 1) return layoutGraph(nodes, edges, aspect = aspect)
+    val order = spaceOrder.filter { it in groups } + groups.keys.filterNot { it in spaceOrder }.sorted()
+    val out = HashMap<String, GraphPoint>()
+    var top = 0f
+    for (space in order) {
+        val group = groups.getValue(space)
+        val ids = group.mapTo(HashSet()) { it.id }
+        val placed = layoutGraph(group, edges.filter { it.source in ids && it.target in ids }, aspect = aspect / order.size)
+        val minY = placed.values.minOf { it.y }
+        placed.forEach { (id, p) -> out[id] = GraphPoint(p.x, p.y - minY + top) }
+        top += placed.values.maxOf { it.y } - minY + LAYOUT_SPACE_GAP_DP
+    }
+    val middle = (top - LAYOUT_SPACE_GAP_DP) / 2
+    return out.mapValues { GraphPoint(it.value.x, it.value.y - middle) }
+}
+
 /**
  * Push apart every two discs closer than the sum of their radii plus [gap], half each, until none
  * are (or the rounds run out, which a few hundred points never need).

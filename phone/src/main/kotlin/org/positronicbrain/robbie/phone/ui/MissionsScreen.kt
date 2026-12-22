@@ -417,7 +417,7 @@ private fun PendingMissionCard(mission: PendingMission) {
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
                     Pill(
-                        if (mission.spaceId.isEmpty()) "Choose its space on the home screen" else "Waiting to send",
+                        if (mission.spaceId.isEmpty()) "Choose where to save it on the home screen" else "Waiting to send",
                         MaterialTheme.colorScheme.primary,
                     )
                     Pill(if (mission.willBe == MissionStates.ACTIVE) "Will start" else "Draft")
@@ -669,7 +669,7 @@ fun MissionScreen(
                             KindEmptyState(
                                 NodeShape.DIAMOND, graphColors.mission, R.drawable.ic_lucide_flag,
                                 title = "This mission is no longer available",
-                                detail = "It was deleted, or it is in a space you can no longer see.",
+                                detail = "It was deleted, or it is in an organization you can no longer see.",
                             )
                         } else if (loading) {
                             Column(

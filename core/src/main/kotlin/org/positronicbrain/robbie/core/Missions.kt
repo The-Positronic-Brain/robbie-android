@@ -590,14 +590,14 @@ fun refusalReason(commandType: String, problem: ProblemDetails?, versionSent: Bo
         return "Someone decided about that note and mission more recently. Their decision stands."
     }
     if (commandType.endsWith("_note") && problem?.status == 404) {
-        return "That note or mission is gone, or they are no longer in the same space."
+        return "That note or mission is gone, or they are no longer in the same organization."
     }
     if (commandType.startsWith("mission.")) {
         when (problem?.status) {
             409 -> return "The mission changed somewhere else in the meantime. Showing the latest; try again."
             403 -> return "The brain did not accept this phone as a person for that." +
                 (detail?.let { " $it" } ?: "")
-            404 -> return "That mission is gone, or not in a space this phone can see."
+            404 -> return "That mission is gone, or in an organization this phone cannot see."
         }
     }
     return detail ?: "The server refused this."

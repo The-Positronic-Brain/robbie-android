@@ -45,7 +45,7 @@ fun LoadingNote(loading: Boolean, error: String?, onBack: () -> Unit, gone: Bool
                     color = graphColors.evidence,
                     icon = org.positronicbrain.robbie.phone.R.drawable.ic_lucide_file_x,
                     title = "This note is no longer available",
-                    detail = "It was deleted, or it is in a space you can no longer see.",
+                    detail = "It was deleted, or it is in an organization you can no longer see.",
                 )
                 loading -> CircularProgressIndicator()
                 else -> KindEmptyState(

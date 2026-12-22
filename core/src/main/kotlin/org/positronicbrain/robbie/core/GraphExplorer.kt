@@ -253,7 +253,7 @@ fun visibleGraph(
     initial: Int = INITIAL_FOCUS,
 ): VisibleGraph {
     val shown = LinkedHashSet<String>()
-    index.top(initial, filter).forEach { shown += it.id }
+    firstShown(index, filter, initial).forEach { shown += it.id }
     for (id in expanded) {
         if (id in index.byId) shown += id
         index.neighbours(id).forEach { shown += it.other.id }
@@ -274,6 +274,17 @@ fun visibleGraph(
         if (n > 0) hidden[id] = n
     }
     return VisibleGraph(ids, edges, hidden)
+}
+
+/**
+ * The best connected to open with. Across several organizations each gets its share, so a busy
+ * one does not leave the others off the screen.
+ */
+private fun firstShown(index: GraphIndex, filter: GraphFilter, initial: Int): List<GraphNode> {
+    val spaces = index.graph.nodes.map { it.spaceId }.distinct().size
+    if (spaces <= 1) return index.top(initial, filter)
+    val each = max(initial / spaces, 4)
+    return index.top(index.graph.nodes.size, filter).groupBy { it.spaceId }.values.flatMap { it.take(each) }
 }
 
 /** 0 for a lone node to 1 for the best connected: sizes the node. */

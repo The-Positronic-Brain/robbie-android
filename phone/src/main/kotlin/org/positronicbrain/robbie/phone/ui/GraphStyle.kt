@@ -30,6 +30,8 @@ import org.positronicbrain.robbie.core.LineEnd
 import org.positronicbrain.robbie.core.ClaimStanding
 import org.positronicbrain.robbie.core.NodeShape
 import org.positronicbrain.robbie.core.Outline
+import org.positronicbrain.robbie.core.Space
+import org.positronicbrain.robbie.core.colourIndex
 import org.positronicbrain.robbie.phone.R
 
 /**
@@ -96,6 +98,33 @@ private val DarkGraph = GraphColors(
 
 val graphColors: GraphColors
     @Composable get() = if (isSystemInDarkTheme()) DarkGraph else LightGraph
+
+/**
+ * One colour per organization, light then dark, picked by
+ * [org.positronicbrain.robbie.core.colourIndex]; the same list as the web app's. Never the only
+ * cue: the name is always written too.
+ */
+private val ORG_PALETTE = listOf(
+    Color(0xFF6A4CE2) to Color(0xFF9887EF), // violet
+    Color(0xFFA23B72) to Color(0xFFD55181), // raspberry
+    Color(0xFF7A6A12) to Color(0xFFA3A32A), // olive
+    Color(0xFF0F9D9A) to Color(0xFF00A3B5), // teal
+    Color(0xFF7B1FA2) to Color(0xFFAB47BC), // purple
+    Color(0xFF558B2F) to Color(0xFF008300), // green
+)
+
+/** Personal has no organization colour. */
+private val PERSONAL_COLOUR = Color(0xFF53627A) to Color(0xFFA9B4C7)
+
+/** The colour a space is drawn in, for the theme in use. */
+@Composable
+fun spaceColors(spaces: List<Space>): (String) -> Color {
+    val dark = isSystemInDarkTheme()
+    return { id ->
+        val pair = spaces.colourIndex(id, ORG_PALETTE.size)?.let { ORG_PALETTE[it] } ?: PERSONAL_COLOUR
+        if (dark) pair.second else pair.first
+    }
+}
 
 /** The icons a node can wear: Lucide vectors for kinds and for the standing badges. */
 @Immutable

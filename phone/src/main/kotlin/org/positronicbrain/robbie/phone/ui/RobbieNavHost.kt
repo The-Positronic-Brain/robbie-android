@@ -16,7 +16,6 @@ import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.CaptureState
 import org.positronicbrain.robbie.core.noteMissionChoices
 import org.positronicbrain.robbie.core.stillWaiting
-import org.positronicbrain.robbie.core.inSpaces
 import org.positronicbrain.robbie.core.inView
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 
@@ -98,9 +97,6 @@ fun RobbieNavHost(
     val pendingMoves = state.pendingView.missionMoves
 
     val filter = state.viewFilter
-    // The graph the lists' filter leaves, for the map screen.
-    val graph = remember(state.graph, filter) { state.graph?.inSpaces { inView(it, filter) } }
-
     CompositionLocalProvider(LocalSpaces provides state.spaces) {
     NavHost(navController = navController, startDestination = Routes.NOTES) {
         composable(Routes.NOTES) {
@@ -370,13 +366,13 @@ fun RobbieNavHost(
 
         composable(Routes.GRAPH) {
             GraphScreen(
-                graph = graph,
-                filter = filter,
-                onChooseFilter = model::chooseViewFilter,
+                graph = state.graph,
+                spaceChoice = state.graphSpace,
+                onChooseSpace = model::chooseGraphSpace,
                 layout = state.graphLayout,
                 loading = state.loadingGraph,
                 error = state.error,
-                voiceNoteIds = graph?.nodes.orEmpty().filter { it.kind == "evidence" }.map { it.id }.toSet(),
+                voiceNoteIds = state.graph?.nodes.orEmpty().filter { it.kind == "evidence" }.map { it.id }.toSet(),
                 doubtIds = state.review.orEmpty().filter { it.inDoubt }.map { it.id }.toSet(),
                 onBack = { navController.popBackStack() },
                 onRefresh = {

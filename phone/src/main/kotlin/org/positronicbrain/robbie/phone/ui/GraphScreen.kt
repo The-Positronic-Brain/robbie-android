@@ -87,7 +87,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -138,6 +137,9 @@ import org.positronicbrain.robbie.core.GraphPoint
 import org.positronicbrain.robbie.core.LabelCandidate
 import org.positronicbrain.robbie.core.NodeShape
 import org.positronicbrain.robbie.core.Outline
+import org.positronicbrain.robbie.core.Space
+import org.positronicbrain.robbie.core.inDisplayOrder
+import org.positronicbrain.robbie.core.label
 import org.positronicbrain.robbie.core.edgeKindChipName
 import org.positronicbrain.robbie.core.edgeStyle
 import org.positronicbrain.robbie.core.entityKindName
@@ -196,12 +198,13 @@ fun GraphScreen(
     onOpenNote: (String) -> Unit,
     onOpenReview: () -> Unit,
     onWithdraw: (Belief, String) -> Unit,
-    filter: String?,
-    onChooseFilter: (String?) -> Unit,
+    /** The one space shown; null is all of them. */
+    spaceChoice: String?,
+    onChooseSpace: (String?) -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
-    // The sheet and the chips are about kinds; this one is about spaces.
-    val spaceFilter = filter
+    val spaces = LocalSpaces.current.inDisplayOrder()
+    val spaceColor = spaceColors(spaces)
 
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -216,7 +219,6 @@ fun GraphScreen(
     val index = remember(graph, doubtIds) { graph?.let { GraphIndex(it, doubtIds) } }
 
     var selected by remember { mutableStateOf<String?>(null) }
-    val history = remember { mutableStateListOf<String?>() }
     var expanded by remember { mutableStateOf(emptySet<String>()) }
     var filter by remember { mutableStateOf(GraphFilter()) }
     var legendOpen by remember { mutableStateOf(false) }
@@ -269,13 +271,8 @@ fun GraphScreen(
 
     fun select(id: String?) {
         if (id == selected) return
-        if (id == null) {
-            history.clear()
-            selected = null
-            return
-        }
-        history.add(selected)
         selected = id
+        if (id == null) return
         fit(neighbourhood(id), animate = true, sheet = !listMode, onlyIfOffscreen = true)
     }
 
@@ -286,7 +283,6 @@ fun GraphScreen(
 
     fun reset() {
         selected = null
-        history.clear()
         expanded = emptySet()
         filter = GraphFilter()
         searching = false
@@ -312,15 +308,10 @@ fun GraphScreen(
         }
     }
 
-    BackHandler(enabled = searching || selected != null || legendOpen) {
+    BackHandler(enabled = searching || selectedNode != null || legendOpen) {
         when {
             searching -> { searching = false; query = "" }
             legendOpen -> legendOpen = false
-            history.isNotEmpty() -> {
-                val back = history.removeAt(history.lastIndex)
-                selected = back
-                if (back != null) fit(neighbourhood(back), animate = true, sheet = !listMode, onlyIfOffscreen = true)
-            }
             else -> selected = null
         }
     }
@@ -359,7 +350,14 @@ fun GraphScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
-            SpaceFilterChip(spaceFilter, onChooseFilter, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+            SpaceSelector(spaces, spaceChoice, spaceColor) {
+                selected = null
+                expanded = emptySet()
+                searching = false
+                query = ""
+                onChooseSpace(it)
+            }
+            val together = spaceChoice == null && spaces.size > 1
             when {
                 graph == null || index == null || visible == null -> Unit
                 graph.nodes.isEmpty() -> EmptyState(
@@ -384,7 +382,7 @@ fun GraphScreen(
                         onLegend = { legendOpen = !legendOpen },
                         onReset = {
                             reset()
-                            fit(index.top(18, GraphFilter()).map { it.id }, animate = true, sheet = false)
+                            fit(visibleGraph(index, GraphFilter(), null, emptySet()).nodeIds, animate = true, sheet = false)
                         },
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -398,6 +396,8 @@ fun GraphScreen(
                                 visibleEdges = visible.edges,
                                 hidden = visible.hidden,
                                 selected = selectedNode?.id,
+                                spaces = if (together) spaces else emptyList(),
+                                spaceColor = spaceColor,
                                 camera = { cameraState.value },
                                 onCamera = { move = null; camera = it },
                                 onMove = { move = CameraMove(it, true) },
@@ -607,6 +607,41 @@ private fun FilterRow(
     }
 }
 
+/**
+ * Personal, each organization by name, and All: one of them is always the one shown. It wraps
+ * rather than scrolls, so none is out of sight, and each name beside its colour is the legend of
+ * the picture when all are shown.
+ */
+@Composable
+private fun SpaceSelector(
+    spaces: List<Space>,
+    chosen: String?,
+    color: (String) -> Color,
+    onChoose: (String?) -> Unit,
+) {
+    if (spaces.size < 2) return
+    FlowRow(
+        modifier = Modifier.padding(horizontal = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        spaces.forEach { space ->
+            FilterChip(
+                selected = chosen == space.id,
+                onClick = { if (chosen != space.id) onChoose(space.id) },
+                label = { Text(space.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                leadingIcon = { Box(Modifier.size(12.dp).background(color(space.id), CircleShape)) },
+                modifier = Modifier.semantics { role = Role.RadioButton },
+            )
+        }
+        FilterChip(
+            selected = chosen == null,
+            onClick = { if (chosen != null) onChoose(null) },
+            label = { Text("All") },
+            modifier = Modifier.semantics { role = Role.RadioButton },
+        )
+    }
+}
+
 // ----------------------------------------------------------------------------------- canvas ---
 
 @Composable
@@ -617,6 +652,9 @@ private fun GraphCanvas(
     visibleEdges: List<org.positronicbrain.robbie.core.GraphEdge>,
     hidden: Map<String, Int>,
     selected: String?,
+    /** The organizations to tell apart on the picture; empty while only one is shown. */
+    spaces: List<Space>,
+    spaceColor: (String) -> Color,
     camera: () -> Camera,
     onCamera: (Camera) -> Unit,
     onMove: (Camera) -> Unit,
@@ -866,10 +904,16 @@ private fun GraphCanvas(
             val kindColor = colors.kind(node.kind)
 
             if (node.id == selected) {
-                drawRing(shape, c, r, maxOf(9f * small, 4f) * d, primary, 3.dp.toPx(), null)
+                // Outside the organization's circle when there is one.
+                val clear = if (spaces.isEmpty()) 0f else 5f * small
+                drawRing(shape, c, r, (maxOf(9f * small, 4f) + clear) * d, primary, 3.dp.toPx(), null)
             }
             val standing = status?.standing
             drawPath(nodePath(shape, c, r), surface.copy(alpha = alpha))
+            if (spaces.isNotEmpty()) {
+                // A plain circle outside everything a claim's standing draws.
+                drawCircle(spaceColor(node.spaceId).copy(alpha = alpha), r + 8f * small * d, c, style = Stroke(2.5f * d))
+            }
             if (standing == ClaimStanding.PROPOSED) {
                 // Hollow: a suggestion nothing rests on yet.
                 drawPath(nodePath(shape, c, r), kindColor.copy(alpha = alpha * 0.16f), style = Fill)
@@ -895,6 +939,16 @@ private fun GraphCanvas(
                     drawText(t, color = onPrimary, topLeft = Offset(bc.x - t.size.width / 2f, bc.y - t.size.height / 2f))
                 }
             }
+        }
+
+        // Each organization's name over its own part of the picture.
+        for (space in spaces) {
+            val own = nodes.filter { it.spaceId == space.id }.mapNotNull { n -> at(n.id)?.let { it to rad(n.id) } }
+            if (own.isEmpty()) continue
+            val t = measurer.measure(space.label, labelStyle.copy(fontSize = 14.sp), maxLines = 1)
+            val x = (own.minOf { it.first.x } + own.maxOf { it.first.x }) / 2
+            val y = own.minOf { it.first.y - it.second } - t.size.height - 12.dp.toPx()
+            drawText(t, color = ink, topLeft = Offset(x - t.size.width / 2f, y))
         }
 
         // Labels: the focus, then what is next to it, then the busiest; none on top of another.
@@ -1175,7 +1229,7 @@ private fun Legend(onClose: () -> Unit) {
             SectionLabel("Shape and icon: what it is")
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 LegendNode("Person", NodeShape.CIRCLE, colors.entity, icons.user, null, false)
-                LegendNode("Organization", NodeShape.CIRCLE, colors.entity, icons.organization, null, false)
+                LegendNode("Company or group", NodeShape.CIRCLE, colors.entity, icons.organization, null, false)
                 LegendNode("Project", NodeShape.CIRCLE, colors.entity, icons.project, null, false)
                 LegendNode("Place", NodeShape.CIRCLE, colors.entity, icons.place, null, false)
                 LegendNode("Claim", NodeShape.ROUNDED_SQUARE, colors.claim, icons.claim, null, false)

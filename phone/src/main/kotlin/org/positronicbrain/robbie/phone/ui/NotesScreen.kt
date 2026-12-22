@@ -444,7 +444,7 @@ fun NotesScreen(
                     state.notes.isNotEmpty() -> {
                         item(key = "empty-space") {
                             Text(
-                                "No notes in this space yet.",
+                                "No notes here yet.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
@@ -1154,7 +1154,7 @@ private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit, onChoose: (String
         SpaceTag(note.spaceId)
         Text(
             "${formatDuration(note.durationMs)}, " +
-                if (held) "waiting for you to choose a space" else describe(note).replaceFirstChar { it.lowercase() },
+                if (held) "waiting for you to choose where" else describe(note).replaceFirstChar { it.lowercase() },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1215,7 +1215,7 @@ private fun PendingCommandRow(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         } ?: Text(
             if (held) {
-                "Waiting for you to choose a space"
+                "Waiting for you to choose where"
             } else if (command.attempts > 0) {
                 "Not sent yet, tried ${command.attempts} times"
             } else {

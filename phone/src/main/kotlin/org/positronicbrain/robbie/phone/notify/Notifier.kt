@@ -110,6 +110,14 @@ class Notifier(private val context: Context) {
             )
             .build()
 
+        // Asked again here: it can be taken away at any moment from the system settings.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+
         return runCatching {
             // The id is derived from the notification's own id, so the same news posted twice
             // replaces itself rather than stacking.

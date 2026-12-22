@@ -5,6 +5,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.label
 import org.positronicbrain.robbie.core.writable
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.liveRegion
@@ -243,7 +244,7 @@ fun SettingsScreen(
                                 "Working. This may take a while."
                             } else {
                                 "Refresh proposals from corrected notes" +
-                                    if (writable.size > 1) " in ${space.name}" else ""
+                                    if (writable.size > 1) " in ${space.label}" else ""
                             },
                         )
                     }
