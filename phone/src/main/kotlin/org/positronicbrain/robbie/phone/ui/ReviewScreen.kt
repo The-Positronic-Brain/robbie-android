@@ -45,6 +45,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import org.positronicbrain.robbie.core.ReviewClaim
 import org.positronicbrain.robbie.core.decidedClaimId
+import org.positronicbrain.robbie.core.replacedClaimId
+import org.positronicbrain.robbie.core.sourceCorrectedNotice
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.semantics.semantics
 
 /**
  * The review queue (§3.4, Epic K03) — the phone's half of "models propose, a person accepts".
@@ -69,7 +73,7 @@ fun ReviewScreen(
     message: String?,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
-    onAccept: (ReviewClaim) -> Unit,
+    onAccept: (ReviewClaim, replaceOld: Boolean) -> Unit,
     onWithdraw: (ReviewClaim) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
@@ -153,7 +157,7 @@ fun ReviewScreen(
                         ClaimCard(
                             claim = claim,
                             queued = waiting[claim.id],
-                            onAccept = { onAccept(claim) },
+                            onAccept = { replaceOld -> onAccept(claim, replaceOld) },
                             onWithdraw = { confirmWithdraw = claim },
                         )
                     }
@@ -165,7 +169,7 @@ fun ReviewScreen(
                         ClaimCard(
                             claim = claim,
                             queued = waiting[claim.id],
-                            onAccept = { onAccept(claim) },
+                            onAccept = { replaceOld -> onAccept(claim, replaceOld) },
                             onWithdraw = { confirmWithdraw = claim },
                         )
                     }
@@ -202,7 +206,7 @@ fun ReviewScreen(
 private fun ClaimCard(
     claim: ReviewClaim,
     queued: String?,
-    onAccept: () -> Unit,
+    onAccept: (replaceOld: Boolean) -> Unit,
     onWithdraw: () -> Unit,
 ) {
     val g = graphColors
@@ -219,14 +223,18 @@ private fun ClaimCard(
             modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            val old = claim.correctionOf
+            if (old != null) Comparison(old.statement, claim.statement)
             Row {
-                ClaimGlyph(
-                    if (claim.inDoubt) ClaimStanding.IN_DOUBT else ClaimStanding.PROPOSED,
-                    Modifier.size(40.dp),
-                )
-                androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+                if (old == null) {
+                    ClaimGlyph(
+                        if (claim.inDoubt) ClaimStanding.IN_DOUBT else ClaimStanding.PROPOSED,
+                        Modifier.size(40.dp),
+                    )
+                    androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
+                }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(claim.statement, style = MaterialTheme.typography.bodyLarge)
+                    if (old == null) Text(claim.statement, style = MaterialTheme.typography.bodyLarge)
                     SpaceTag(claim.spaceId)
                     Text(
                         describe(claim),
@@ -238,6 +246,16 @@ private fun ClaimCard(
                             it,
                             style = MaterialTheme.typography.bodySmall,
                             color = g.doubt,
+                        )
+                    }
+                    sourceCorrectedNotice(claim.sourceCorrected, claim.inDoubt)?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = g.doubt)
+                    }
+                    claim.replaces.forEach {
+                        Text(
+                            "Replaces: ${it.statement}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -252,8 +270,30 @@ private fun ClaimCard(
                 return@Column
             }
 
+            if (old != null) {
+                // Two choices drawn alike: replacing is never what happens by not choosing.
+                OutlinedButton(
+                    onClick = { onAccept(true) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Replace the old one") }
+                OutlinedButton(
+                    onClick = { onAccept(false) },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                ) { Text("Keep both") }
+                Text(
+                    "Keeping both marks the older one for a second look." +
+                        if (claim.supportCount == 0) " Accepting records it on your word." else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                TextButton(onClick = onWithdraw, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("Withdraw the new wording")
+                }
+                return@Column
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = onAccept, modifier = Modifier.heightIn(min = 48.dp)) {
+                Button(onClick = { onAccept(false) }, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(
                         when {
                             claim.inDoubt -> "Still holds"
@@ -274,6 +314,40 @@ private fun ClaimCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+        }
+    }
+}
+
+/** The accepted claim and the new wording of it, side by side where there is room for both. */
+@Composable
+private fun Comparison(accepted: String, proposed: String) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth >= 480.dp) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Wording("Accepted now", accepted, ClaimStanding.HELD, Modifier.weight(1f))
+                Wording("Proposed new wording", proposed, ClaimStanding.PROPOSED, Modifier.weight(1f))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Wording("Accepted now", accepted, ClaimStanding.HELD, Modifier.fillMaxWidth())
+                Wording("Proposed new wording", proposed, ClaimStanding.PROPOSED, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun Wording(label: String, statement: String, standing: ClaimStanding, modifier: Modifier) {
+    Row(modifier.semantics(mergeDescendants = true) { }) {
+        ClaimGlyph(standing, Modifier.size(32.dp))
+        androidx.compose.foundation.layout.Spacer(Modifier.width(8.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                label,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(statement, style = MaterialTheme.typography.bodyLarge)
         }
     }
 }
@@ -299,13 +373,15 @@ private fun describe(claim: ReviewClaim): String = buildList {
 private fun queuedClaimDecisions(commands: List<PendingCommand>): Map<String, String> =
     commands
         .filter { it.state == PendingCommand.STATE_PENDING }
-        .mapNotNull { command ->
+        .flatMap { command ->
             val label = when (command.commandType) {
                 "claim.accept" -> "Accepted"
                 "claim.retract" -> "Withdrawn"
-                else -> return@mapNotNull null
+                else -> return@flatMap emptyList()
             }
-            val id = command.decidedClaimId() ?: return@mapNotNull null
-            id to label
+            listOfNotNull(
+                command.decidedClaimId()?.let { it to label },
+                command.replacedClaimId()?.let { it to "Being replaced" },
+            )
         }
         .toMap()

@@ -567,8 +567,19 @@ fun followUpCommandId(createId: String): String =
  * Why a command was refused, in words a person can act on. For a mission move or creation, a
  * 409 is "someone changed it first" and a 403 is the person-only rule of ADR 0023.
  */
-fun refusalReason(commandType: String, problem: ProblemDetails?): String {
+fun refusalReason(commandType: String, problem: ProblemDetails?, versionSent: Boolean = false): String {
     val detail = problem?.detail?.takeIf { it.isNotBlank() } ?: problem?.title
+    if (commandType == "claim.accept" && problem?.status == 409 && problem.type.endsWith("version-conflict")) {
+        // One queued by an older build named no version: the only thing that asks for one is a
+        // corrected note. One that named it may have been overtaken by any change.
+        return if (versionSent) {
+            "This claim changed after you saw it, for example because its note was corrected, " +
+                "so it was not accepted. Review it again."
+        } else {
+            "The note was corrected after this claim was proposed, so it was not accepted. " +
+                "Review it again."
+        }
+    }
     if (commandType == "mission.dismiss_note" && problem?.status == 409) {
         return "That note was already linked to the mission, so it stays."
     }

@@ -2,6 +2,8 @@ package org.positronicbrain.robbie.core
 
 import java.io.IOException
 import java.time.Duration
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
@@ -444,6 +446,49 @@ class BrainClient(
         },
         Beliefs.serializer(),
     )
+
+    /**
+     * Read notes of one space whose correction never reached their claims (ADR 0028). Returns
+     * after queueing; call again while `more` is true.
+     */
+    suspend fun rereadCorrected(spaceId: String, clientCommandId: String): RereadCorrectedResult {
+        val payload = buildJsonObject {
+            put("client_command_id", clientCommandId)
+            put("space_id", spaceId)
+        }.toString()
+        return decode(
+            send { h ->
+                Request.Builder()
+                    .url(url("v1", "evidence", "reread-corrected"))
+                    .headers(h)
+                    .post(payload.toRequestBody("application/json".toMediaType()))
+                    .build()
+            },
+            RereadCorrectedResult.serializer(),
+        )
+    }
+
+    /**
+     * Whether this server has [rereadCorrected]. It announces nothing, so it is asked with an
+     * empty body, which changes nothing: a server that has the route refuses it as incomplete,
+     * one that does not says there is no such route.
+     */
+    suspend fun supportsRereadCorrected(): Boolean = try {
+        send { h ->
+            Request.Builder()
+                .url(url("v1", "evidence", "reread-corrected"))
+                .headers(h)
+                .post("{}".toRequestBody("application/json".toMediaType()))
+                .build()
+        }
+        true
+    } catch (error: BrainError) {
+        when (error.status) {
+            400 -> true
+            404 -> false
+            else -> throw error
+        }
+    }
 
     /**
      * How what the brain believes hangs together (`GET /v1/graph`): the newest [limit] claims,

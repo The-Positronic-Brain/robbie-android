@@ -67,6 +67,7 @@ import org.positronicbrain.robbie.core.NoteMissionChoices
 import org.positronicbrain.robbie.core.WaitingNote
 import org.positronicbrain.robbie.core.reasonText
 import org.positronicbrain.robbie.core.writable
+import org.positronicbrain.robbie.core.sourceCorrectedNotice
 import org.positronicbrain.robbie.phone.R
 
 /*
@@ -143,6 +144,9 @@ private fun LinkedClaims(claims: List<LinkedNoteClaim>) {
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                sourceCorrectedNotice(claim.sourceCorrected, claim.reviewState == "accepted")?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall, color = graphColors.doubt)
+                }
             }
         }
     }

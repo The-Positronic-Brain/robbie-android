@@ -266,8 +266,17 @@ fun claimProposalCommand(
  * person says "I re-read it and it still holds" (ADR 0012), and is sent the same way.
  *
  * Queued like every other decision: a review done offline keeps its order and arrives intact.
+ *
+ * [seenVersion] is the version of the claim the person was shown; null only from a server that
+ * sends none. See [acceptCommand], which is how the app builds one.
  */
-fun claimAcceptCommand(spaceId: String, claimId: String, onMyWord: Boolean): PendingCommand =
+fun claimAcceptCommand(
+    spaceId: String,
+    claimId: String,
+    onMyWord: Boolean,
+    seenVersion: Int? = null,
+    replacesClaimId: String? = null,
+): PendingCommand =
     PendingCommand.of(
         spaceId = spaceId,
         commandType = "claim.accept",
@@ -276,7 +285,9 @@ fun claimAcceptCommand(spaceId: String, claimId: String, onMyWord: Boolean): Pen
             // Only when true. Absent and false mean the same thing to the server, and sending
             // nothing is the reading that cannot be mistaken for an assertion.
             if (onMyWord) put("user_assertion", true)
+            replacesClaimId?.let { put("replaces_claim_id", it) }
         },
+        expectedVersion = seenVersion,
     )
 
 /**
@@ -303,12 +314,18 @@ fun claimRetractCommand(spaceId: String, claimId: String, reason: String): Pendi
  */
 fun PendingCommand.decidedClaimId(): String? {
     if (commandType != "claim.accept" && commandType != "claim.retract") return null
-    return runCatching {
-        (Json.parseToJsonElement(payload) as? kotlinx.serialization.json.JsonObject)
-            ?.get("claim_id")
-            ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
-    }.getOrNull()
+    return payloadText("claim_id")
 }
+
+/** The accepted claim a queued `claim.accept` replaces, or null. */
+fun PendingCommand.replacedClaimId(): String? =
+    if (commandType == "claim.accept") payloadText("replaces_claim_id") else null
+
+private fun PendingCommand.payloadText(key: String): String? = runCatching {
+    (Json.parseToJsonElement(payload) as? kotlinx.serialization.json.JsonObject)
+        ?.get(key)
+        ?.let { (it as? kotlinx.serialization.json.JsonPrimitive)?.content }
+}.getOrNull()
 
 /**
  * `capture.create` (§11.2, §17.3) — a note typed on the phone.

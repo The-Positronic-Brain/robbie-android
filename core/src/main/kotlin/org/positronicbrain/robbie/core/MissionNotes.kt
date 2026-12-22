@@ -40,6 +40,7 @@ data class LinkedNoteClaim(
     val statement: String,
     @SerialName("review_state") val reviewState: String = "proposed",
     @SerialName("needs_review_reason") val needsReviewReason: String? = null,
+    @SerialName("source_corrected") val sourceCorrected: Boolean = false,
 )
 
 @Serializable

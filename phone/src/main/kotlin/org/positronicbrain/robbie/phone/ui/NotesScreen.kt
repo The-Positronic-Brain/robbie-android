@@ -391,6 +391,7 @@ fun NotesScreen(
                     PendingCommandRow(
                         pending,
                         onDismiss = { onDismissCommand(pending) },
+                        onReview = onOpenReview,
                         onChoose = { onChooseForCommand(pending.clientCommandId, it) },
                     )
                 }
@@ -1185,7 +1186,12 @@ private fun describe(note: OutboxNote): String = when {
 }
 
 @Composable
-private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
+private fun PendingCommandRow(
+    command: PendingCommand,
+    onDismiss: () -> Unit,
+    onChoose: (String) -> Unit,
+    onReview: () -> Unit,
+) {
     val held = needsChoice(command.accountId, command.spaceId, command.state == PendingCommand.STATE_PENDING)
     val refused = command.state == PendingCommand.STATE_REFUSED
     val g = graphColors
@@ -1215,6 +1221,12 @@ private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit, on
         }
         if (held) ChooseSpaceButton(onChoose)
         if (refused) {
+            // Offered, never done for the person: they read it again and decide.
+            if (command.commandType == "claim.accept") {
+                TextButton(onClick = onReview, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text("Review it again")
+                }
+            }
             TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Text("Dismiss")
             }

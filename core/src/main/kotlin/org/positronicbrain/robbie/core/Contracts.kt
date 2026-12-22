@@ -282,7 +282,20 @@ data class ReviewClaim(
     @SerialName("needs_review_since") val needsReviewSince: String? = null,
     @SerialName("created_at") val createdAt: String,
     @SerialName("support_count") private val supportCountRaw: JsonPrimitive? = null,
+    // The rest is absent from a server that predates ADR 0028.
+    @SerialName("version") private val versionRaw: JsonPrimitive? = null,
+    /** The note was corrected after this was made from it, and nobody has looked since. */
+    @SerialName("source_corrected") val sourceCorrected: Boolean = false,
+    /** Accepting is refused without the version, even after a new reading. */
+    @SerialName("version_required") val versionRequired: Boolean = false,
+    /** Earlier claims this one took the place of. */
+    val replaces: List<ClaimRef> = emptyList(),
+    /** The accepted claim this proposal is a new wording of. */
+    @SerialName("correction_of") val correctionOf: ClaimRef? = null,
 ) {
+    /** What a command on this claim names as `expected_version`. */
+    val version: Int? get() = versionRaw?.content?.toIntOrNull()
+
     val supportCount: Int get() = supportCountRaw?.content?.toIntOrNull() ?: 0
 
     /** Already believed, and in doubt because something it rests on moved. */

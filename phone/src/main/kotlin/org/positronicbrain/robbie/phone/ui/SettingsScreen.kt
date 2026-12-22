@@ -5,6 +5,11 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.writable
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -67,6 +72,8 @@ fun SettingsScreen(
     /** Recordings and decisions still on this phone, warned about before unpairing. */
     unsent: Unsent = Unsent(0, 0),
     recording: Boolean = false,
+    reread: RereadState = RereadState(),
+    onReread: (String) -> Unit = {},
 ) {
     LaunchedEffect(Unit) { onLoad() }
 
@@ -211,6 +218,40 @@ fun SettingsScreen(
                             selected = current.minPriority == value,
                             onClick = { onSave(current.copy(minPriority = value)) },
                             label = { Text(label) },
+                        )
+                    }
+                }
+            }
+
+            val writable = LocalSpaces.current.writable()
+            if (reread.supported && writable.isNotEmpty()) {
+                SectionLabel("Corrected notes")
+                Text(
+                    "Checks the proposals made from notes you have corrected, and reads those " +
+                        "notes again. It may take a while.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                writable.forEach { space ->
+                    OutlinedButton(
+                        onClick = { onReread(space.id) },
+                        enabled = reread.running == null,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    ) {
+                        Text(
+                            if (reread.running == space.id) {
+                                "Working. This may take a while."
+                            } else {
+                                "Refresh proposals from corrected notes" +
+                                    if (writable.size > 1) " in ${space.name}" else ""
+                            },
+                        )
+                    }
+                    reread.report?.takeIf { reread.reportFor == space.id }?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         )
                     }
                 }

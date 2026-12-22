@@ -75,7 +75,9 @@ import org.positronicbrain.robbie.core.ReviewClaim
 import org.positronicbrain.robbie.core.Stray
 import org.positronicbrain.robbie.core.TranscriptEdit
 import org.positronicbrain.robbie.core.TranscriptSegment
-import org.positronicbrain.robbie.core.claimAcceptCommand
+import org.positronicbrain.robbie.core.acceptCommand
+import org.positronicbrain.robbie.core.RequestGuard
+import org.positronicbrain.robbie.core.rereadWhileMore
 import org.positronicbrain.robbie.core.claimProposalCommand
 import org.positronicbrain.robbie.core.claimRetractCommand
 import org.positronicbrain.robbie.core.textCaptureCommand
@@ -104,6 +106,14 @@ private const val SEARCH_DEBOUNCE_MS = 300L
 private const val VERIFY_OPENED_MS = 60 * 60_000L
 private const val CANNOT_WRITE_MISSION = "You can no longer write to this mission's space."
 private const val NOWHERE_TO_WRITE = "You can only read your spaces, so there is nowhere to save this."
+
+/** [running] and [reportFor] are space ids. */
+data class RereadState(
+    val supported: Boolean = false,
+    val running: String? = null,
+    val reportFor: String? = null,
+    val report: String? = null,
+)
 
 data class NotesState(
     /** True once this phone holds a device credential (spec §7.5). */
@@ -135,6 +145,8 @@ data class NotesState(
     /** The written note that is open, and what the brain holds that rests on it. */
     val written: NoteDetail? = null,
     val writtenClaims: List<GraphNode> = emptyList(),
+    /** Reading corrected notes again, offered only once the server has shown it can. */
+    val reread: RereadState = RereadState(),
     val interrupted: String? = null,
     val open: AudioEvidenceDetail? = null,
     /** Set while a note is being fetched and there was nothing cached to show meanwhile. */
@@ -664,14 +676,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * Counts what the note screen was asked to show. An answer for a note that has since been left
      * may still update the lists and the cache, but never the screen: it is another note's now.
      */
-    private var noteRequest = 0L
+    private val noteRequests = RequestGuard()
 
     /**
      * The server no longer has it: out of the lists and off this phone, and off the screen when it
      * is still the note [request] opened.
      */
     private suspend fun noteIsGone(id: String, account: String?, request: Long, shownAs: String = id) {
-        if (request == noteRequest) {
+        if (noteRequests.isCurrent(request)) {
             _state.value = _state.value.copy(
                 goneNote = shownAs,
                 open = null,
@@ -703,7 +715,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             val account = app.accounts.current
             val saved = account?.let { app.cache.noteDetails(it)[id] }
             val shown = saved ?: own?.asDetail()
-            if (started != pairing || request != noteRequest) return@launch
+            if (started != pairing || !noteRequests.isCurrent(request)) return@launch
             _state.value = _state.value.copy(
                 written = shown, writtenClaims = emptyList(), open = null, openingNote = shown == null,
             )
@@ -718,10 +730,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 .onSuccess { detail ->
                     if (!app.holds(started, version)) return@onSuccess
                     account?.let { app.cacheIfCurrent(started, version) { app.cache.putNoteDetail(it, detail) } }
-                    if (!app.holds(started, version) || request != noteRequest) return@onSuccess
+                    if (!app.holds(started, version) || !noteRequests.isCurrent(request)) return@onSuccess
                     _state.value = _state.value.copy(written = detail, openingNote = false, error = null)
                     val claims = runCatching { client.beliefGraph(listOf(detail.spaceId), 500).claimsOn(detail.id) }
-                    if (app.holds(started, version) && request == noteRequest) {
+                    if (app.holds(started, version) && noteRequests.isCurrent(request)) {
                         _state.value = _state.value.copy(writtenClaims = claims.getOrDefault(emptyList()))
                     }
                 }
@@ -735,7 +747,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                         noteIsGone(shown?.id ?: id, account, request, shownAs = id)
                         return@onFailure
                     }
-                    if (request != noteRequest) return@onFailure
+                    if (!noteRequests.isCurrent(request)) return@onFailure
                     _state.value = _state.value.copy(
                         openingNote = false,
                         error = if (shown == null) {
@@ -1095,7 +1107,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * When both answer, the server wins. When only the cache does, the screen says so.
      */
     fun open(evidenceId: String) {
-        val request = ++noteRequest
+        val request = noteRequests.next()
         _state.value = _state.value.copy(goneNote = null)
         if (isWritten(evidenceId)) {
             openWritten(evidenceId, request)
@@ -1108,7 +1120,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             // A read note may be older than anything on screen: the cache still knows it.
             val item = knownNote(evidenceId)
                 ?: account?.let { app.cache.noteItems(it).firstOrNull { saved -> saved.id == evidenceId } }
-            if (started != pairing || request != noteRequest) return@launch
+            if (started != pairing || !noteRequests.isCurrent(request)) return@launch
             if (item?.kind == NOTE_KIND_TEXT) {
                 openWritten(evidenceId, request)
                 return@launch
@@ -1120,7 +1132,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             }
             val note = item?.asVoiceNote()
             val cached = app.cache.transcript(evidenceId)
-            if (started != pairing || request != noteRequest) return@launch
+            if (started != pairing || !noteRequests.isCurrent(request)) return@launch
             if (cached != null && note != null) {
                 _state.value = _state.value.copy(
                     open = detailOf(note, cached),
@@ -1145,7 +1157,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                         account?.let { owner -> app.cache.putOpened(owner, item ?: it.asNote()) }
                         app.cache.putTranscript(it)
                     }
-                    if (started != pairing || request != noteRequest) return@onSuccess
+                    if (started != pairing || !noteRequests.isCurrent(request)) return@onSuccess
                     _state.value = _state.value.copy(open = it, openingNote = false, error = null)
                 }
                 .onFailure {
@@ -1159,7 +1171,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                         noteIsGone(evidenceId, account, request)
                         return@onFailure
                     }
-                    if (request != noteRequest) return@onFailure
+                    if (!noteRequests.isCurrent(request)) return@onFailure
                     // Offline with nothing remembered is the only case worth reporting: a note
                     // this phone has opened before is on the screen already.
                     _state.value = _state.value.copy(
@@ -1205,7 +1217,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         )
 
     fun closeDetail() {
-        noteRequest++
+        noteRequests.next()
         _state.value = _state.value.copy(open = null, written = null, openingNote = false)
         closeNoteMissions()
     }
@@ -1237,9 +1249,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(savingTranscript = true, error = null)
 
-            commands.insert(
-                transcriptCorrectionCommand(detail.spaceId, evidenceId, patches).copy(accountId = account),
-            )
+            val command = transcriptCorrectionCommand(detail.spaceId, evidenceId, patches).copy(accountId = account)
+            commands.insert(command)
             // Show the person their own edit immediately. Without this a line they just fixed
             // still reads the way the machine heard it until the phone finds signal, which is
             // indistinguishable from the edit having been thrown away.
@@ -1263,14 +1274,21 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 ?: app.cache.transcript(evidenceId)?.let { detail.copy(transcript = it) }
             if (started != pairing) return@launch
 
+            val refused = if (result.refused > 0) commands.refusedReason(command.clientCommandId) else null
+            // Only a server with ADR 0028 takes a correction to the claims made from the old words.
+            val checksClaims = refused == null && result.deferred == 0 && rereadSupported()
+            if (started != pairing) return@launch
+
             _state.value = _state.value.copy(
                 open = shown ?: _state.value.open,
                 savingTranscript = false,
-                message = if (result.deferred > 0) {
-                    "Saved on this phone. It will reach the brain when there is signal."
-                } else {
-                    "Corrected."
+                message = when {
+                    refused != null -> null
+                    result.deferred > 0 -> "Saved on this phone. It will reach the brain when there is signal."
+                    checksClaims -> "Corrected. Any proposals made from it are being refreshed."
+                    else -> "Corrected."
                 },
+                error = refused ?: _state.value.error,
             )
             if (result.sent > 0) refresh()
         }
@@ -1437,17 +1455,56 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * Accept a claim, or confirm that one in doubt still holds (§3.4, ADR 0012).
      *
      * A person's decision, which is the only kind the server takes (ADR 0023). With no evidence
-     * attached it goes as the person's own assertion, and the screen has already said so.
+     * attached it goes as the person's own assertion, and the screen has already said so. It names
+     * the version the person was shown (ADR 0028).
      */
-    fun acceptClaim(claim: ReviewClaim) {
+    fun acceptClaim(claim: ReviewClaim, replaceOld: Boolean = false) {
         decide(
-            claimAcceptCommand(
-                spaceId = claim.spaceId,
-                claimId = claim.id,
-                onMyWord = claim.inDoubt || claim.supportCount == 0,
-            ),
-            sent = if (claim.inDoubt) "Marked as still holding." else "Accepted.",
+            claim.acceptCommand(replaceOld),
+            sent = when {
+                claim.inDoubt -> "Marked as still holding."
+                claim.correctionOf == null -> "Accepted."
+                replaceOld -> "Accepted. It replaced the old one."
+                else -> "Accepted. Both are kept, and the older one is marked for a second look."
+            },
         )
+    }
+
+    // --- Corrected notes (ADR 0028) -----------------------------------------------------------
+
+    /** Asked until the server has said yes once; an older one is simply not offered anything. */
+    private suspend fun rereadSupported(): Boolean {
+        if (_state.value.reread.supported) return true
+        val started = pairing
+        val client = app.client() ?: return false
+        val supported = runCatching { client.supportsRereadCorrected() }.getOrDefault(false)
+        if (started != pairing) return false
+        if (supported) _state.value = _state.value.copy(reread = _state.value.reread.copy(supported = true))
+        return supported
+    }
+
+    fun loadRereadSupport() {
+        viewModelScope.launch { rereadSupported() }
+    }
+
+    fun rereadCorrected(spaceId: String) {
+        val started = pairing
+        val client = app.client() ?: return
+        if (_state.value.reread.running != null) return
+        _state.value = _state.value.copy(
+            reread = _state.value.reread.copy(running = spaceId, reportFor = null, report = null),
+        )
+        viewModelScope.launch {
+            val run = rereadWhileMore {
+                check(started == pairing) { "this phone was paired again" }
+                client.rereadCorrected(spaceId, UUID.randomUUID().toString())
+            }
+            if (started != pairing) return@launch
+            _state.value = _state.value.copy(
+                reread = _state.value.reread.copy(running = null, reportFor = spaceId, report = run.summary()),
+            )
+            refresh()
+        }
     }
 
     /** Withdraw a claim. What rested on it is flagged for re-reading, never withdrawn with it. */

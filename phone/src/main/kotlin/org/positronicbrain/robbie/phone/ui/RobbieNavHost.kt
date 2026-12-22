@@ -513,9 +513,12 @@ fun RobbieNavHost(
                 onLoad = {
                     model.loadPreferences()
                     model.loadDevices()
+                    model.loadRereadSupport()
                 },
                 onSave = model::savePreferences,
                 onRevokeDevice = model::revokeDevice,
+                reread = state.reread,
+                onReread = model::rereadCorrected,
                 onRequestNotificationPermission = onRequestNotificationPermission,
                 unsent = model.unsentItems(),
                 recording = recording,

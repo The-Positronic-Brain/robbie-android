@@ -171,7 +171,7 @@ class CommandSender(
                         refused += 1
                         dao.markRefused(
                             command.clientCommandId,
-                            refusalReason(command.commandType, result.problem),
+                            refusalReason(command.commandType, result.problem, command.expectedVersion != null),
                         )
                     }
                 }
