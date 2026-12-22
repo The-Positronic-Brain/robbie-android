@@ -234,6 +234,7 @@ class UploaderTest {
         }
 
         override suspend fun insert(note: OutboxNote) { rows += note }
+        override suspend fun insertIfAbsent(note: OutboxNote) { if (rows.none { it.id == note.id }) rows += note }
         override fun watchAll(): Flow<List<OutboxNote>> = flowOf(rows)
         override suspend fun pending(): List<OutboxNote> =
             rows.filter { it.state == OutboxNote.STATE_PENDING || it.state == OutboxNote.STATE_SENDING }
@@ -245,6 +246,10 @@ class UploaderTest {
             update(id) { it.copy(state = OutboxNote.STATE_SENT, evidenceId = evidenceId, sentBytes = it.byteSize) }
         override suspend fun markFailure(id: String, state: String, error: String) =
             update(id) { it.copy(state = state, attempts = it.attempts + 1, lastError = error) }
+        override suspend fun all(): List<OutboxNote> = rows.toList()
+        override suspend fun claim(id: String, accountId: String) = Unit
+        override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun clearTitle(id: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
         override suspend fun count(id: String): Int = rows.count { it.id == id }
     }

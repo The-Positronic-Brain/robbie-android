@@ -10,7 +10,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.positronicbrain.robbie.core.AccountBook
 import org.positronicbrain.robbie.core.AttentionPreferences
+import org.positronicbrain.robbie.core.BrainClient
+import org.positronicbrain.robbie.core.CaptureTarget
+import org.positronicbrain.robbie.core.Space
+import org.positronicbrain.robbie.core.inSpaces
+import org.positronicbrain.robbie.core.isUnresolvedOwner
+import org.positronicbrain.robbie.core.WatchHandoff
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.AudioEvidenceDetail
 import org.positronicbrain.robbie.core.Belief
@@ -38,25 +45,35 @@ import org.positronicbrain.robbie.core.OutboxDao
 import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.ReviewClaim
+import org.positronicbrain.robbie.core.Stray
 import org.positronicbrain.robbie.core.TranscriptEdit
 import org.positronicbrain.robbie.core.TranscriptSegment
 import org.positronicbrain.robbie.core.claimAcceptCommand
 import org.positronicbrain.robbie.core.claimProposalCommand
 import org.positronicbrain.robbie.core.claimRetractCommand
-import org.positronicbrain.robbie.core.sha256Of
 import org.positronicbrain.robbie.core.textCaptureCommand
 import org.positronicbrain.robbie.core.transcriptCorrectionCommand
 import org.positronicbrain.robbie.core.transcriptPatches
 import org.positronicbrain.robbie.phone.RobbieApp
-import org.positronicbrain.robbie.phone.audio.RecordingService
 import org.positronicbrain.robbie.phone.sync.InboxWorker
 import org.positronicbrain.robbie.phone.sync.UploadWorker
+
+private const val NOWHERE_TO_WRITE = "You can only read your spaces, so there is nowhere to save this."
 
 data class NotesState(
     /** True once this phone holds a device credential (spec §7.5). */
     val paired: Boolean = false,
-    val spaceId: String? = null,
+    /** The signed-in account's spaces, readable ones included. */
+    val spaces: List<Space> = emptyList(),
+    /** Where the next capture goes; null when nothing may be written. */
+    val destination: Space? = null,
+    /** The space the lists are narrowed to, null for all. Never affects capture. */
+    val viewFilter: String? = null,
     val queued: List<OutboxNote> = emptyList(),
+    /** Watch notes recorded while nobody was paired, waiting for someone to say they are theirs. */
+    val unownedWatchNotes: List<WatchHandoff.Unowned> = emptyList(),
+    /** Unsent items from a pairing that cannot be matched to anyone. When and what kind only. */
+    val strays: List<Stray> = emptyList(),
     /** Decisions waiting for a network: corrections and citations (§17.3). */
     val queuedCommands: List<PendingCommand> = emptyList(),
     val notes: List<AudioEvidence> = emptyList(),
@@ -147,22 +164,170 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     val state: StateFlow<NotesState> = _state.asStateFlow()
     private val pairing: Long get() = app.pairing
 
+    /** Every queued row, whoever's; the screen only ever gets the signed-in account's. */
+    private var allQueued: List<OutboxNote> = emptyList()
+    private var allCommands: List<PendingCommand> = emptyList()
+
     init {
         _state.value = _state.value.copy(paired = app.credentials.load() != null)
         viewModelScope.launch {
-            dao.watchAll().collect { queued -> _state.value = _state.value.copy(queued = queued) }
+            dao.watchAll().collect { allQueued = it; publishQueues() }
         }
         viewModelScope.launch {
-            commands.watchAll().collect { pending ->
-                _state.value = _state.value.copy(queuedCommands = pending)
+            commands.watchAll().collect { allCommands = it; publishQueues() }
+        }
+        viewModelScope.launch {
+            app.accounts.book.collect { book ->
+                applyBook(book)
+                publishQueues()
+                loadWatchNotes()
             }
         }
+        viewModelScope.launch { app.watchArrivals.collect { loadWatchNotes() } }
         // What this phone already knows, before any network call — §17.1. A cold start with no
         // signal used to show an empty list, which is indistinguishable from having no notes.
         val started = pairing
-        viewModelScope.launch { showCached(started) }
+        if (_state.value.paired) viewModelScope.launch { showCached(started) }
         refresh()
     }
+
+    private fun publishQueues() {
+        val state = _state.value
+        val book = app.accounts.book.value
+        val device = app.credentials.load()?.deviceId?.takeIf { state.paired }
+        _state.value = state.copy(
+            queued = allQueued.filter { book.showsRow(it.accountId, device) },
+            queuedCommands = allCommands.filter { book.showsRow(it.accountId, device) },
+            strays = app.accountSync.strays(allQueued, allCommands, device),
+        )
+    }
+
+    private fun loadWatchNotes() {
+        val started = pairing
+        viewModelScope.launch {
+            val waiting = withContext(Dispatchers.IO) { app.watchHandoff.unowned() }
+            if (started == pairing) {
+                _state.value = _state.value.copy(
+                    unownedWatchNotes = if (_state.value.paired) waiting else emptyList(),
+                )
+            }
+        }
+    }
+
+    fun claimWatchNote(id: String) {
+        val to = app.accounts.claimTarget() ?: return
+        viewModelScope.launch {
+            if (app.watchHandoff.claim(id, to)) UploadWorker.enqueue(app)
+            loadWatchNotes()
+        }
+    }
+
+    fun discardWatchNote(id: String) {
+        viewModelScope.launch {
+            app.watchHandoff.discard(id)
+            loadWatchNotes()
+        }
+    }
+
+    fun claimStray(id: String) {
+        val device = app.credentials.load()?.deviceId ?: return
+        viewModelScope.launch {
+            if (app.accountSync.claimStray(id, device)) UploadWorker.enqueue(app)
+        }
+    }
+
+    fun discardStray(id: String) {
+        val device = app.credentials.load()?.deviceId ?: return
+        viewModelScope.launch { app.accountSync.discardStray(id, device) }
+    }
+
+    fun chooseForRecording(id: String, spaceId: String) {
+        viewModelScope.launch {
+            if (app.accountSync.chooseForRecording(id, spaceId)) UploadWorker.enqueue(app)
+        }
+    }
+
+    fun chooseForCommand(id: String, spaceId: String) {
+        viewModelScope.launch {
+            if (app.accountSync.chooseForCommand(id, spaceId)) UploadWorker.enqueue(app)
+        }
+    }
+
+    /** New spaces, or fewer: what is on screen follows, without waiting for each list to reload. */
+    private fun applyBook(book: AccountBook) {
+        val state = _state.value
+        val readable = book.spaces.map { it.id }.toSet()
+        fun seen(spaceId: String?) = spaceId == null || book.current == null || spaceId in readable
+        val questions = state.openQuestions?.filter { seen(it.spaceId) }
+        _state.value = state.copy(
+            spaces = book.spaces,
+            destination = book.destination,
+            viewFilter = book.viewFilter,
+            notes = state.notes.filter { seen(it.spaceId) },
+            missions = state.missions.filter { seen(it.spaceId) },
+            allMissions = state.allMissions?.filter { seen(it.spaceId) },
+            review = state.review?.filter { seen(it.spaceId) },
+            known = state.known?.filter { seen(it.spaceId) },
+            graph = state.graph?.inSpaces { seen(it) },
+            openQuestions = questions,
+            openQuestionCount = questions?.size,
+            searchHits = state.searchHits.filter { seen(it.spaceId) },
+            notifications = state.notifications.filter { seen(it.spaceId) },
+            open = state.open?.takeIf { seen(it.spaceId) },
+            mission = state.mission?.takeIf { seen(it.mission.spaceId) },
+            missionTimeline = if (seen(state.mission?.mission?.spaceId)) state.missionTimeline else emptyList(),
+        )
+    }
+
+    fun chooseDestination(spaceId: String) = app.accounts.chooseDestination(spaceId)
+
+    fun chooseViewFilter(spaceId: String?) = app.accounts.chooseViewFilter(spaceId)
+
+    private fun targetNow(): CaptureTarget? = app.accounts.captureTarget(app.credentials.load()?.deviceId)
+
+    /** For a capture starting now. Null, with the reason on screen, when nothing may be written. */
+    fun captureTarget(): CaptureTarget? = targetNow().also {
+        if (it == null) _state.value = _state.value.copy(error = NOWHERE_TO_WRITE)
+    }
+
+    /** What is still to be sent, for the warning before unpairing. */
+    fun unsentCount(): Int =
+        _state.value.queued.count { it.state != OutboxNote.STATE_SENT } +
+            _state.value.queuedCommands.count { it.state != PendingCommand.STATE_SENT }
+
+    /** What a request was scoped to, so its answer can be checked against what is true now. */
+    private data class Scope(val ids: List<String>, val version: Long)
+
+    /** `/v1/me`, applied, and what to ask about. Null when the pairing ended meanwhile. */
+    private suspend fun syncedSpaces(client: BrainClient, started: Long): Scope? {
+        val now = app.syncAccount(started, client) ?: return null
+        return Scope(now.spaceIds, now.version)
+    }
+
+    /** False once the pairing or the membership has moved on: such an answer is not shown. */
+    private fun current(started: Long, scope: Scope): Boolean = app.holds(started, scope.version)
+
+    /**
+     * Each space's own latest page, so narrowing to a quiet space does not show it empty just
+     * because a busy one filled the page.
+     */
+    private suspend fun listNotes(client: BrainClient, spaces: List<String>): List<Pair<String, List<AudioEvidence>>> =
+        spaces.map { it to client.listVoiceNotes(listOf(it)).items }
+
+    private suspend fun cacheNotes(
+        started: Long,
+        scope: Scope,
+        listed: List<Pair<String, List<AudioEvidence>>>,
+    ) {
+        listed.forEach { (space, items) ->
+            app.cacheIfCurrent(started, scope.version) { app.cache.putNotes(listOf(space), items) }
+        }
+    }
+
+    private fun newestFirst(listed: List<Pair<String, List<AudioEvidence>>>): List<AudioEvidence> =
+        listed.flatMap { it.second }.sortedByDescending {
+            runCatching { java.time.Instant.parse(it.occurredAt ?: it.createdAt) }.getOrNull()
+        }
 
     /** Fill the screen from the local cache. Returns false when there is nothing remembered. */
     private suspend fun showCached(started: Long): Boolean {
@@ -181,17 +346,13 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 notifications
             },
             unreadCount = unreadCount,
-            // Where a new recording goes when `/v1/me` cannot be reached. Taken from the last
-            // note this phone saw, so recording works on a cold start with no signal — which is
-            // the situation the whole outbox exists for.
-            spaceId = _state.value.spaceId ?: notes.firstOrNull()?.spaceId,
             fromCache = true,
         )
         return true
     }
 
     private suspend fun cacheIfCurrent(started: Long, write: suspend () -> Unit) =
-        app.cacheIfCurrent(started, write)
+        app.cacheIfCurrent(started, write = write)
 
     /**
      * Pair this phone with a Brain Server (spec §7.5).
@@ -206,21 +367,22 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loading = true, error = null)
             try {
-                app.deviceAuth.pair(baseUrl, code, deviceName.ifBlank { "Phone" })
+                app.deviceAuth.pair(baseUrl, code, deviceName.ifBlank { "Phone" }) {
+                    app.forgetPreviousPairing()
+                }
                 // Proves the whole exchange rather than just the enrollment: this is the first
                 // request that uses a device token, and if it fails the pairing is worthless.
-                val me = app.client()!!.me()
-                if (started != pairing) return@launch
-                _state.value = _state.value.copy(
-                    paired = true,
-                    spaceId = me.spaces.firstOrNull()?.id,
-                    loading = false,
-                )
+                val client = app.client()!!
+                app.syncAccount(started, client) ?: return@launch
+                _state.value = _state.value.copy(paired = true, loading = false)
+                applyBook(app.accounts.book.value)
+                publishQueues()
                 refresh()
                 InboxWorker.schedule(app)
                 UploadWorker.enqueue(app)
             } catch (error: Exception) {
                 if (started != pairing) return@launch
+                app.invalidatePairing()
                 app.deviceAuth.unpair()
                 _state.value = _state.value.copy(
                     paired = false,
@@ -235,17 +397,24 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     /**
      * Unpair this phone.
      *
-     * The device row on the server is deliberately left alone — see `DeviceAuth.unpair`. Queued
-     * work is kept: it belongs to whoever pairs this phone to the same server next, and
-     * discarding it here would delete something a person did.
+     * The device row on the server is deliberately left alone — see `DeviceAuth.unpair`. Unsent
+     * work is kept, keyed to the account that made it: hidden from whoever pairs next, and sent
+     * only when that same person pairs again.
      */
     fun unpair() {
         app.invalidatePairing()
         app.deviceAuth.unpair()
         InboxWorker.cancel(app)
         // Nothing of the previous person is left readable on this device (§19.5).
-        viewModelScope.launch { app.clearPairingCache() }
-        _state.value = NotesState(paired = false, queued = _state.value.queued)
+        app.notifier.cancelAll()
+        app.deletePlaybackFiles()
+        sharedDraft = null
+        val sent = allCommands.filter { it.state == PendingCommand.STATE_SENT }
+        viewModelScope.launch {
+            app.clearPairingCache()
+            sent.forEach { commands.delete(it.clientCommandId) }
+        }
+        _state.value = NotesState(paired = false)
     }
 
     /**
@@ -268,10 +437,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             if (userInitiated) _state.value = _state.value.copy(refreshing = true, error = null)
             try {
-                val me = client.me()
-                val spaces = me.spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 if (spaces.isEmpty()) return@launch
-                val listed = client.listVoiceNotes(spaces)
+                loadWatchNotes()
+                val listed = listNotes(client, spaces)
                 // Best-effort. Without missions a line still cannot be cited anywhere, but the
                 // notes themselves are the reason this screen exists.
                 val missions = runCatching { client.listMissions(spaces).items }.getOrDefault(
@@ -280,14 +450,18 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 if (started != pairing) return@launch
                 // §17.1 — remembered so the next launch, or the next tunnel, has something to
                 // show and something to correct.
-                cacheIfCurrent(started) { app.cache.putNotes(spaces, listed.items) }
-                cacheIfCurrent(started) { app.cache.putMissions(missions) }
+                cacheNotes(started, scope, listed)
+                app.cacheIfCurrent(started, scope.version) { app.cache.putMissions(missions) }
                 if (started != pairing) return@launch
+                // Access changed while this was in flight: ask again rather than show it.
+                if (!current(started, scope)) {
+                    refresh(userInitiated)
+                    return@launch
+                }
 
                 _state.value = _state.value.copy(
                     paired = true,
-                    spaceId = _state.value.spaceId ?: spaces.first(),
-                    notes = listed.items,
+                    notes = newestFirst(listed),
                     missions = missions,
                     fromCache = false,
                     error = null,
@@ -298,10 +472,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 // every refresh. Quietly: a failure here is not worth a message over the notes,
                 // and a count that stays unknown is shown as unknown rather than as zero.
                 runCatching { client.reviewQueue(spaces).items }.onSuccess { queue ->
-                    if (started == pairing) _state.value = _state.value.copy(review = queue)
+                    if (current(started, scope)) _state.value = _state.value.copy(review = queue)
                 }
                 runCatching { client.allOpenLoops(spaces) }.onSuccess { loops ->
-                    if (started == pairing) {
+                    if (current(started, scope)) {
                         _state.value = _state.value.copy(
                             openQuestions = orderOpenQuestions(loops.map { it.toOpenQuestion() }),
                             openQuestionCount = loops.size,
@@ -362,12 +536,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         if (sent > 0) {
             runCatching {
                 val client = app.client() ?: return@runCatching
-                val spaces = client.me().spaces.map { it.id }
-                val listed = client.listVoiceNotes(spaces)
-                if (started != pairing) return@runCatching
-                cacheIfCurrent(started) { app.cache.putNotes(spaces, listed.items) }
-                if (started != pairing) return@runCatching
-                _state.value = _state.value.copy(notes = listed.items, fromCache = false)
+                val scope = syncedSpaces(client, started) ?: return@runCatching
+                val listed = listNotes(client, scope.ids)
+                cacheNotes(started, scope, listed)
+                if (!current(started, scope)) return@runCatching
+                _state.value = _state.value.copy(notes = newestFirst(listed), fromCache = false)
             }
         }
     }
@@ -384,14 +557,17 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     fun loadInbox() {
         val started = pairing
         val client = app.client() ?: return
+        val version = app.accounts.version
         viewModelScope.launch {
             runCatching { client.notifications(all = true) }
                 .onSuccess { listed ->
                     if (started != pairing) return@onSuccess
-                    cacheIfCurrent(started) { app.cache.putNotifications(listed.items) }
-                    if (started != pairing) return@onSuccess
+                    val readable = app.accounts.book.value.spaces.map { it.id }.toSet()
+                    val items = listed.items.filter { it.spaceId == null || it.spaceId in readable }
+                    app.cacheIfCurrent(started, version) { app.cache.putNotifications(items) }
+                    if (!app.holds(started, version)) return@onSuccess
                     _state.value = _state.value.copy(
-                        notifications = listed.items,
+                        notifications = items,
                         unreadCount = listed.unreadCount,
                     )
                 }
@@ -601,13 +777,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         val started = pairing
         val patches = transcriptPatches(detail.transcript, edits)
         if (patches.isEmpty()) return
+        val account = app.accounts.current
 
         viewModelScope.launch {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(savingTranscript = true, error = null)
 
             commands.insert(
-                transcriptCorrectionCommand(detail.spaceId, evidenceId, patches),
+                transcriptCorrectionCommand(detail.spaceId, evidenceId, patches).copy(accountId = account),
             )
             // Show the person their own edit immediately. Without this a line they just fixed
             // still reads the way the machine heard it until the phone finds signal, which is
@@ -659,6 +836,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     fun cite(line: TranscriptSegment, statement: String, missionId: String?, claimType: String) {
         val detail = _state.value.open ?: return
         val started = pairing
+        val account = app.accounts.current
 
         viewModelScope.launch {
             commands.insert(
@@ -670,7 +848,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     evidenceId = detail.id,
                     segmentId = line.id,
                     excerpt = line.content,
-                ),
+                ).copy(accountId = account),
             )
 
             val result = app.commands.drain()
@@ -702,11 +880,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * the write was in flight — and stays open, text intact, on any failure.
      */
     fun writeNote(title: String, text: String, onResult: (error: String?) -> Unit) {
-        val spaceId = _state.value.spaceId
+        val to = targetNow()
         val started = pairing
         when {
-            spaceId == null -> {
-                onResult("No space to write into. Pair this phone with your Brain Server first.")
+            to == null -> {
+                onResult(NOWHERE_TO_WRITE)
                 return
             }
             text.isBlank() -> {
@@ -715,12 +893,18 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             }
         }
         viewModelScope.launch {
-            val stored = runCatching { commands.insert(textCaptureCommand(spaceId!!, text, title)) }
+            val stored = runCatching {
+                commands.insert(textCaptureCommand(to!!.spaceId, text, title).copy(accountId = to.accountId))
+            }
             stored.exceptionOrNull()?.let {
                 onResult("Could not save the note on this phone: ${it.message ?: "storage error"}")
                 return@launch
             }
             onResult(null)
+            if (to!!.spaceId.isEmpty() && !isUnresolvedOwner(to.accountId)) {
+                _state.value = _state.value.copy(message = "Saved on this phone. Choose a space for it to be sent.")
+                return@launch
+            }
 
             // Sending is the optimisation, not the promise: the note is already kept.
             val result = runCatching { app.commands.drain() }.getOrNull()
@@ -765,9 +949,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingReview = true)
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val queue = if (spaces.isEmpty()) emptyList() else client.reviewQueue(spaces).items
                 if (started != pairing) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(loadingReview = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     review = queue,
                     loadingReview = false,
@@ -829,10 +1018,15 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(searchQuery = trimmed, searching = true, error = null)
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val response = if (spaces.isEmpty()) null else client.search(trimmed, spaces)
                 // A slow answer to an older query must not replace the newer one's.
                 if (started != pairing || _state.value.searchQuery != trimmed) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(searching = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     searchHits = response?.hits ?: emptyList(),
                     searchDegraded = response?.degraded ?: emptyList(),
@@ -872,9 +1066,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingKnown = true)
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val beliefs = if (spaces.isEmpty()) null else client.beliefs(spaces)
                 if (started != pairing) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(loadingKnown = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     // Newest first: what someone just accepted is what they are most likely
                     // to want to look at, or take back.
@@ -906,7 +1105,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingGraph = true)
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val graph = if (spaces.isEmpty()) BeliefGraph() else client.beliefGraph(spaces)
                 val layout = withContext(Dispatchers.Default) {
                     // Shaped like the screen it is seen on (less the bars), so a phone held upright
@@ -916,6 +1116,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     layoutGraph(graph.nodes, graph.edges, aspect = aspect)
                 }
                 if (started != pairing) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(loadingGraph = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     graph = graph,
                     graphLayout = layout,
@@ -960,8 +1164,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         alreadyQueued: Boolean,
     ) {
         val started = pairing
+        val owned = command.copy(accountId = command.accountId ?: app.accounts.current)
         viewModelScope.launch {
-            if (!alreadyQueued) commands.insert(command)
+            if (!alreadyQueued) commands.insert(owned)
             val result = app.commands.drain()
             if (started != pairing) return@launch
             if (result.deferred > 0) UploadWorker.enqueue(app)
@@ -975,6 +1180,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 message = when {
                     result.refused > 0 -> null
                     result.sent > 0 -> sent
+                    owned.spaceId.isEmpty() -> "Saved on this phone. Choose a space for it to be sent."
                     else -> "Saved on this phone. It will reach the brain when there is signal."
                 },
                 error = refusedReason,
@@ -1003,12 +1209,16 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingMissions = true)
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val all = if (spaces.isEmpty()) emptyList() else client.allMissions(spaces).items
-                if (started != pairing) return@launch
                 val open = all.filter { !isTerminalMissionState(it.state) }
-                cacheIfCurrent(started) { app.cache.putMissions(open) }
+                app.cacheIfCurrent(started, scope.version) { app.cache.putMissions(open) }
                 if (started != pairing) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(loadingMissions = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     allMissions = all,
                     missions = open,
@@ -1036,11 +1246,16 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 error = if (keepError) _state.value.error else null,
             )
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val snapshot = client.mission(missionId, spaces)
                 val timeline = runCatching { client.missionTimeline(missionId, spaces).items }
                     .getOrDefault(emptyList())
                 if (started != pairing) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(loadingMission = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     mission = snapshot,
                     missionTimeline = timeline,
@@ -1068,12 +1283,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         start: Boolean,
         onQueued: () -> Unit,
     ) {
-        val spaceId = _state.value.spaceId
-        if (spaceId == null) {
-            _state.value = _state.value.copy(error = "No space to put it in. Pair this phone first.")
-            return
-        }
-        val command = missionCreateCommand(spaceId, title, objective, definitionOfDone, start)
+        val to = captureTarget() ?: return
+        val command = missionCreateCommand(to.spaceId, title, objective, definitionOfDone, start)
+            .copy(accountId = to.accountId)
         _state.value = _state.value.copy(error = null)
         // The row is written before anything else happens, so the list can show it at once.
         viewModelScope.launch {
@@ -1090,18 +1302,20 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     /**
      * Move a mission. Closing and reopening are a person's decision, which this phone makes.
-     * Queued with the revision the person saw; a conflict comes back per item and the mission
+     * Queued with the version the person saw; a conflict comes back per item and the mission
      * is read again.
      */
     fun moveMission(missionId: String, toState: String, reason: String?) {
         val snapshot = _state.value.mission?.takeIf { it.mission.id == missionId }
-        val spaceId = snapshot?.mission?.spaceId ?: _state.value.spaceId
+        // The mission's own space, never the capture destination.
+        val spaceId = snapshot?.mission?.spaceId
+            ?: _state.value.allMissions?.firstOrNull { it.id == missionId }?.spaceId
         if (spaceId == null) {
-            _state.value = _state.value.copy(error = "No space to put it in. Pair this phone first.")
+            _state.value = _state.value.copy(error = "Open the mission again, then move it.")
             return
         }
         decide(
-            missionTransitionCommand(spaceId, missionId, toState, reason, snapshot?.revision),
+            missionTransitionCommand(spaceId, missionId, toState, reason, snapshot?.version),
             sent = "Moved to ${missionStateName(toState).lowercase()}.",
             reload = { keepError ->
                 openMission(missionId, keepError)
@@ -1120,9 +1334,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
             _state.value = _state.value.copy(loadingQuestions = true)
             try {
-                val spaces = client.me().spaces.map { it.id }
+                val scope = syncedSpaces(client, started) ?: return@launch
+                val spaces = scope.ids
                 val loops = if (spaces.isEmpty()) emptyList() else client.allOpenLoops(spaces)
                 if (started != pairing) return@launch
+                if (!current(started, scope)) {
+                    _state.value = _state.value.copy(loadingQuestions = false)
+                    return@launch
+                }
                 _state.value = _state.value.copy(
                     openQuestions = orderOpenQuestions(loops.map { it.toOpenQuestion() }),
                     openQuestionCount = loops.size,
@@ -1171,39 +1390,6 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     fun dismissError() {
         _state.value = _state.value.copy(error = null)
-    }
-
-    /**
-     * Queue a finished recording.
-     *
-     * Everything here is local: hash, measure, write a row. No network call, because §17.3
-     * requires capture to work with the server unreachable and the only way to guarantee that
-     * is for the capture path never to touch it.
-     */
-    fun enqueue(recording: RecordingService.Recording, title: String?, diarize: Boolean) {
-        val spaceId = _state.value.spaceId
-        if (spaceId == null) {
-            _state.value = _state.value.copy(
-                error = "No space to record into. Pair this phone with your Brain Server first.",
-            )
-            return
-        }
-
-        viewModelScope.launch {
-            val note = OutboxNote(
-                id = UUID.randomUUID().toString(),
-                filePath = recording.file.absolutePath,
-                mediaType = recording.mediaType,
-                byteSize = recording.file.length(),
-                contentHash = sha256Of(recording.file),
-                durationMs = recording.durationMs,
-                spaceId = spaceId,
-                title = title?.takeIf { it.isNotBlank() },
-                diarize = diarize,
-                recordedAtEpochMs = System.currentTimeMillis() - recording.durationMs,
-            )
-            dao.insert(note)
-        }
     }
 
     /** Where recordings live until they are sent. Private to the app, cleared on uninstall. */

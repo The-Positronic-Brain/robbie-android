@@ -303,6 +303,9 @@ class OpenLoopsAndMissionCommandsTest {
             update(id) { it.copy(state = PendingCommand.STATE_REFUSED, refusedReason = reason) }
         override suspend fun markDeferred(id: String, error: String) = update(id) { it.copy(lastError = error) }
         override suspend fun refusedReason(id: String): String? = rows.firstOrNull { it.clientCommandId == id }?.refusedReason
+        override suspend fun all(): List<PendingCommand> = rows.toList()
+        override suspend fun claim(id: String, accountId: String) = Unit
+        override suspend fun setSpace(id: String, spaceId: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.clientCommandId == id } }
         private fun update(id: String, change: (PendingCommand) -> PendingCommand) {
             val i = rows.indexOfFirst { it.clientCommandId == id }

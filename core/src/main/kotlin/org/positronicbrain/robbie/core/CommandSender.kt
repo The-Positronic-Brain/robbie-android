@@ -21,6 +21,7 @@ import kotlinx.serialization.json.Json
  */
 class CommandSender(
     private val dao: CommandDao,
+    private val accountFor: () -> String? = { null },
     private val clientFor: () -> CommandApi?,
 ) {
 
@@ -53,9 +54,15 @@ class CommandSender(
         // The queue first, the credential second. This runs on every upload attempt and every
         // app launch, and most of those have nothing to send — building a client reads the
         // encrypted preferences, which is keystore work to do nothing with.
-        val queued = dao.pending(BATCH_LIMIT)
-        if (queued.isEmpty()) return Result()
+        if (dao.pending(Int.MAX_VALUE).isEmpty()) return Result()
+        // The client before the account: a client is bound to the pairing it was built in, so if
+        // that changes in between, it is refused a token rather than used for the wrong person.
         val client = clientFor() ?: return Result()
+        val account = accountFor()
+        val queued = dao.pending(Int.MAX_VALUE)
+            .filter { it.accountId == account && it.spaceId.isNotEmpty() }
+            .take(BATCH_LIMIT)
+        if (queued.isEmpty()) return Result()
 
         /**
          * The device this queue belongs to (§10.4).
@@ -124,7 +131,7 @@ class CommandSender(
                 }
                 else -> when {
                     result.status != "rejected" -> {
-                        val next = missionStartFollowUp(command, result)
+                        val next = missionStartFollowUp(command, result)?.copy(accountId = command.accountId)
                         if (next != null) {
                             // Written before the create is marked sent, under an id derived from
                             // the create's: if the process dies in between, the create is resent,

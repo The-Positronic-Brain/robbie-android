@@ -26,7 +26,13 @@ data class ProblemDetails(
 )
 
 @Serializable
-data class Space(val id: String, val name: String)
+data class Space(
+    val id: String,
+    val name: String,
+    /** `personal`, or a shared kind. Absent is read as shared: never assume private. */
+    val kind: String = "project",
+    val role: String = "reader",
+)
 
 @Serializable
 data class Organization(val id: String, val name: String)

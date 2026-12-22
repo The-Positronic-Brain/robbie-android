@@ -59,6 +59,8 @@ fun SettingsScreen(
     onRevokeDevice: (String) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onUnpair: () -> Unit,
+    /** Recordings and decisions still on this phone, warned about before unpairing. */
+    unsentCount: Int = 0,
 ) {
     LaunchedEffect(Unit) { onLoad() }
 
@@ -280,9 +282,17 @@ fun SettingsScreen(
             title = { Text("Unpair this phone?") },
             text = {
                 Text(
-                    "This phone's key is deleted and it stops being signed in. Recordings and " +
-                        "corrections still waiting to send are kept — they go out when you " +
-                        "pair again with the same server.",
+                    "This phone's key is deleted, it stops being signed in, and what it " +
+                        "remembers is erased." +
+                        when (unsentCount) {
+                            0 -> ""
+                            1 -> "\n\n1 item has not been sent yet. It stays on this phone, " +
+                                "hidden from anyone else, and is sent only if you pair this " +
+                                "phone as yourself again."
+                            else -> "\n\n$unsentCount items have not been sent yet. They stay " +
+                                "on this phone, hidden from anyone else, and are sent only if " +
+                                "you pair this phone as yourself again."
+                        },
                 )
             },
             confirmButton = {

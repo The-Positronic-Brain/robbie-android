@@ -9,14 +9,19 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.media.MediaRecorder
+import android.net.Uri
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
+import com.google.android.gms.wearable.DataMapItem
+import com.google.android.gms.wearable.PutDataRequest
+import com.google.android.gms.wearable.Wearable
 import java.io.File
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import org.positronicbrain.robbie.wearlink.WatchLink
 
 /**
  * Recording on the wrist, in a foreground service of type `microphone` so it survives the
@@ -32,6 +37,7 @@ class RecorderService : Service() {
     private var output: File? = null
     private var noteId: String? = null
     private var startedAt: Long = 0
+    private var ownerTag: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -92,9 +98,24 @@ class RecorderService : Service() {
         recorder = media
         output = target
         noteId = id
+        ownerTag = null
+        readOwnerTag(id)
         startedAt = SystemClock.elapsedRealtime()
         state.value = State(recording = true, startedAtElapsed = startedAt)
         RobbieTileService.requestRefresh(this)
+    }
+
+    /**
+     * Whose pairing this is being recorded under, as far as the watch has heard. Read from the
+     * Data Layer's local copy; if it has not answered by the stop, the phone asks the person.
+     */
+    private fun readOwnerTag(forNote: String) {
+        val items = Uri.Builder().scheme(PutDataRequest.WEAR_URI_SCHEME).path(WatchLink.PATH_OWNER_TAG).build()
+        Wearable.getDataClient(this).getDataItems(items).addOnSuccessListener { found ->
+            val values = found.map { DataMapItem.fromDataItem(it).dataMap.getString(WatchLink.KEY_OWNER_TAG) }
+            found.release()
+            if (noteId == forNote) ownerTag = WatchLink.ownerTagFrom(values)
+        }
     }
 
     private fun end() {
@@ -114,7 +135,7 @@ class RecorderService : Service() {
 
         val app = application as WearApp
         if (ok && file != null && id != null) {
-            app.queue.commit(id, file, durationMs, MEDIA_TYPE)
+            app.queue.commit(id, file, durationMs, MEDIA_TYPE, ownerTag = ownerTag)
         } else {
             file?.delete()
         }

@@ -280,6 +280,9 @@ class CommandSenderTest {
             it.copy(attempts = it.attempts + 1, lastError = error)
         }
 
+        override suspend fun all(): List<PendingCommand> = rows.toList()
+        override suspend fun claim(id: String, accountId: String) = Unit
+        override suspend fun setSpace(id: String, spaceId: String) = Unit
         override suspend fun delete(id: String) {
             rows.removeAll { it.clientCommandId == id }
         }

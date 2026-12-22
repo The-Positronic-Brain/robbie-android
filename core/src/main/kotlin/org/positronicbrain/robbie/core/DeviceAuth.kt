@@ -54,7 +54,17 @@ class DeviceAuth(
      * pairing and the first token are both stored; on failure nothing is, so a mistyped code
      * leaves the phone exactly as it was.
      */
-    suspend fun pair(baseUrl: String, code: String, deviceName: String): SessionStore.Session {
+    suspend fun pair(
+        baseUrl: String,
+        code: String,
+        deviceName: String,
+        /**
+         * Run once the server has accepted the code and before anything says this phone is
+         * paired: what an earlier pairing left is removed here, so a process that dies in
+         * between is still unpaired, not paired with someone else's data.
+         */
+        beforeStoring: suspend () -> Unit = {},
+    ): SessionStore.Session {
         val normalized = baseUrl.trim().trimEnd('/')
         val publicKey = key.ensure()
 
@@ -67,6 +77,7 @@ class DeviceAuth(
             organizationId = enrolled.organizationId,
             deviceId = enrolled.deviceId,
         )
+        beforeStoring()
         credentials.save(session)
         credentials.saveToken(tokenFrom(enrolled))
         return session
@@ -113,6 +124,9 @@ class DeviceAuth(
                     signature = key.sign(challenge.nonce.toByteArray(Charsets.UTF_8)),
                 ),
             )
+            // Unpaired, or paired again, while the server was answering: this token is the
+            // previous person's and must not be stored over, or used by, the next one.
+            if (credentials.load() != paired) return@withLock null
             credentials.saveToken(tokenFrom(minted))
             minted.accessToken
         }

@@ -32,6 +32,8 @@ class WatchQueue(private val dir: File) {
         durationMs: Long,
         mediaType: String,
         now: Long = System.currentTimeMillis(),
+        /** The phone's mark at the time of recording; see [WatchLink.PATH_OWNER_TAG]. */
+        ownerTag: String? = null,
     ): Entry? {
         if (!recording.exists() || recording.length() == 0L) {
             recording.delete()
@@ -46,6 +48,7 @@ class WatchQueue(private val dir: File) {
             mediaType = mediaType,
             byteSize = audio.length(),
             sha256 = sha256Hex(audio),
+            ownerTag = ownerTag,
         )
         if (header.problem() != null) {
             audio.delete()

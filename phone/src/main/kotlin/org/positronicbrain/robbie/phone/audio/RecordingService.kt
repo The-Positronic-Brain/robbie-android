@@ -12,14 +12,12 @@ import android.os.Build
 import android.os.IBinder
 import android.os.SystemClock
 import java.io.File
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asSharedFlow
-import kotlinx.coroutines.flow.asStateFlow
+import org.positronicbrain.robbie.core.CapturePhase
+import org.positronicbrain.robbie.core.CaptureSession
+import org.positronicbrain.robbie.core.CaptureTarget
 import org.positronicbrain.robbie.phone.MainActivity
 import org.positronicbrain.robbie.phone.R
+import org.positronicbrain.robbie.phone.RobbieApp
 
 /**
  * Recording, in a foreground service (spec §2.3, ADR 0010 criterion 2).
@@ -33,32 +31,28 @@ import org.positronicbrain.robbie.phone.R
  * the system kills it, so `foregroundServiceType="microphone"` in the manifest is what makes
  * this work at all rather than a formality.
  *
- * Driven by intents and not by a binder. Binding is asynchronous, so a bound-service design has
+ * Started by an intent and not bound: binding is asynchronous, so a bound-service design has
  * a window right after launch where the record button does nothing — and the first tap is
  * exactly when someone is most likely to press it. An intent has no such window. The finished
- * recording comes back through [finished] instead of through a return value.
+ * recording comes back through the outbox instead of through a return value.
  *
  * The notification is not an annoyance to be minimised. A microphone that is open without
  * saying so is precisely what people are right to distrust.
  */
 class RecordingService : Service() {
 
-    private var recorder: MediaRecorder? = null
-    private var output: File? = null
-    private var startedAtElapsed: Long = 0
-
-    init {
-        instance = this
-    }
+    private val app get() = applicationContext as RobbieApp
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START -> intent.getStringExtra(EXTRA_PATH)?.let { begin(File(it)) }
-            ACTION_STOP -> {
-                end()
-                stopSelf()
+            ACTION_START -> {
+                // First and always: the system gives a few seconds, and disk may take longer.
+                startForeground(NOTIFICATION_ID, notification())
+                if (!app.capture.begin(Recorder(app), listener) && app.capture.phase == CapturePhase.IDLE) {
+                    stopSelf()
+                }
             }
         }
         // Not sticky: a recording the system had to kill cannot be resumed, and restarting the
@@ -66,77 +60,64 @@ class RecordingService : Service() {
         return START_NOT_STICKY
     }
 
+    private val listener = CaptureSession.Listener {
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     /**
      * OGG/Opus at 24 kbps mono: speech-shaped, roughly 180 KB a minute, and what Whisper is
      * happiest with. AAC would work, but Opus at this bitrate is a third of the size for the
      * same intelligibility — and size is what a phone upload actually pays for.
      */
-    private fun begin(target: File) {
-        if (recorder != null) return
-        startForeground(NOTIFICATION_ID, notification())
+    private class Recorder(private val context: Context) : CaptureSession.Microphone {
+        @Volatile
+        private var media: MediaRecorder? = null
 
-        val media = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            MediaRecorder(this)
-        } else {
-            @Suppress("DEPRECATION")
-            MediaRecorder()
-        }
-
-        val started = runCatching {
-            media.apply {
-                setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
-                setOutputFormat(MediaRecorder.OutputFormat.OGG)
-                setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
-                setAudioChannels(1)
-                setAudioSamplingRate(SAMPLE_RATE)
-                setAudioEncodingBitRate(BIT_RATE)
-                setOutputFile(target.absolutePath)
-                prepare()
-                start()
+        override fun start(file: File): Boolean {
+            val next = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(context)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
             }
-        }.isSuccess
-
-        if (!started) {
-            runCatching { media.release() }
-            stopForeground(STOP_FOREGROUND_REMOVE)
-            state.value = RecordingState()
-            finished.tryEmit(null)
-            stopSelf()
-            return
+            val started = runCatching {
+                next.apply {
+                    setAudioSource(MediaRecorder.AudioSource.VOICE_RECOGNITION)
+                    setOutputFormat(MediaRecorder.OutputFormat.OGG)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.OPUS)
+                    setAudioChannels(1)
+                    setAudioSamplingRate(SAMPLE_RATE)
+                    setAudioEncodingBitRate(BIT_RATE)
+                    setOutputFile(file.absolutePath)
+                    prepare()
+                    start()
+                }
+            }.isSuccess
+            if (!started) {
+                runCatching { next.release() }
+                return false
+            }
+            media = next
+            open = this
+            return true
         }
 
-        recorder = media
-        output = target
-        startedAtElapsed = SystemClock.elapsedRealtime()
-        state.value = RecordingState(recording = true, startedAtElapsed = startedAtElapsed)
-    }
-
-    private fun end() {
-        val media = recorder ?: return
-        val file = output
-        val durationMs = SystemClock.elapsedRealtime() - startedAtElapsed
-
-        // A recorder that never received audio throws on stop, and the half-written container
-        // is not playable. Discarding it beats keeping a file that fails somewhere later.
-        val ok = runCatching { media.stop() }.isSuccess
-        runCatching { media.release() }
-
-        recorder = null
-        output = null
-        state.value = RecordingState()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-
-        if (!ok || file == null || !file.exists() || file.length() == 0L) {
-            file?.delete()
-            finished.tryEmit(null)
-            return
+        /** A recorder that never received audio throws here, and its file is not playable. */
+        override fun stop(): Boolean {
+            val closing = media ?: return false
+            media = null
+            if (open === this) open = null
+            val ok = runCatching { closing.stop() }.isSuccess
+            runCatching { closing.release() }
+            return ok
         }
-        finished.tryEmit(Recording(file, MEDIA_TYPE, durationMs))
+
+        fun amplitude(): Int = runCatching { media?.maxAmplitude ?: 0 }.getOrDefault(0)
     }
 
     override fun onDestroy() {
-        end()
-        if (instance === this) instance = null
+        app.capture.release(listener)
         super.onDestroy()
     }
 
@@ -168,77 +149,49 @@ class RecordingService : Service() {
             .build()
     }
 
-    data class RecordingState(val recording: Boolean = false, val startedAtElapsed: Long = 0)
-
-    /**
-     * The microphone's current level, 0..32767.
-     *
-     * Read on demand rather than pushed, because `MediaRecorder.getMaxAmplitude` is
-     * destructive: each call returns the peak *since the last call* and resets the counter.
-     * Two readers would each see a fraction of the signal, so exactly one — the interface's
-     * animation loop — asks, and only while the screen is on.
-     *
-     * It exists to answer "is this thing hearing me", which is the question that makes people
-     * re-record a note that was recorded perfectly well.
-     */
-    fun amplitude(): Int = runCatching { recorder?.maxAmplitude ?: 0 }.getOrDefault(0)
-
-    data class Recording(val file: File, val mediaType: String, val durationMs: Long)
-
     companion object {
         /**
-         * The running service, for the level reader alone.
-         *
-         * A static reference to a Service is ordinarily a leak; it is safe here because it is
-         * cleared in `onDestroy` and because this service's whole lifetime is one recording.
+         * The open microphone, for the level reader alone. Cleared when it closes.
          */
         @Volatile
-        private var instance: RecordingService? = null
+        private var open: Recorder? = null
 
         const val MEDIA_TYPE = "audio/ogg"
 
         private const val ACTION_START = "org.positronicbrain.robbie.START_RECORDING"
-        private const val ACTION_STOP = "org.positronicbrain.robbie.STOP_RECORDING"
-        private const val EXTRA_PATH = "path"
         private const val CHANNEL_ID = "robbie.recording"
         private const val NOTIFICATION_ID = 1
         private const val SAMPLE_RATE = 16_000
         private const val BIT_RATE = 24_000
 
         /**
-         * Process-wide, because there is exactly one microphone and exactly one recording.
-         *
-         * The alternative is a bound service, and binding is asynchronous — which puts a dead
-         * window under the record button for the first moment after launch.
-         */
-        private val state = MutableStateFlow(RecordingState())
-        val recordingState: StateFlow<RecordingState> = state.asStateFlow()
-
-        /**
          * The live level, for whoever is drawing it.
          *
-         * A static hook into the running service instance rather than a flow: see
-         * [RecordingService.amplitude] for why there can only be one reader, and a flow with
-         * one permitted collector would be a lie about what it is.
+         * Read on demand rather than pushed: `getMaxAmplitude` returns the peak since the last
+         * call and resets it, so exactly one reader, the screen's animation loop, may ask.
          */
-        fun currentAmplitude(): Int = instance?.amplitude() ?: 0
+        fun currentAmplitude(): Int = open?.amplitude() ?: 0
 
-        /** A finished recording, or null when nothing usable was captured. */
-        private val finished = MutableSharedFlow<Recording?>(extraBufferCapacity = 4)
-        val recordings: SharedFlow<Recording?> = finished.asSharedFlow()
-
-        fun start(context: Context, target: File) {
-            context.startForegroundService(
-                Intent(context, RecordingService::class.java)
-                    .setAction(ACTION_START)
-                    .putExtra(EXTRA_PATH, target.absolutePath),
-            )
-        }
-
-        fun stop(context: Context) {
-            context.startService(
-                Intent(context, RecordingService::class.java).setAction(ACTION_STOP),
-            )
+        /**
+         * What a press of any record control on this phone does: [CaptureSession.tap] decides.
+         * [newTake] is only asked when this is a start, and may refuse.
+         */
+        fun toggle(
+            context: Context,
+            title: String? = null,
+            diarize: Boolean = false,
+            newTake: () -> Pair<File, CaptureTarget>?,
+        ) {
+            val app = context.applicationContext as RobbieApp
+            app.capture.tap(title, diarize) {
+                val (file, to) = newTake() ?: return@tap
+                if (!app.capture.request(file, to, MEDIA_TYPE, System.currentTimeMillis())) return@tap
+                runCatching {
+                    context.startForegroundService(
+                        Intent(context, RecordingService::class.java).setAction(ACTION_START),
+                    )
+                }.onFailure { app.capture.cancel() }
+            }
         }
     }
 }

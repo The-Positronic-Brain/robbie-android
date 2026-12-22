@@ -196,8 +196,12 @@ fun GraphScreen(
     onOpenNote: (String) -> Unit,
     onOpenReview: () -> Unit,
     onWithdraw: (Belief, String) -> Unit,
+    filter: String?,
+    onChooseFilter: (String?) -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
+    // The sheet and the chips are about kinds; this one is about spaces.
+    val spaceFilter = filter
 
     val context = LocalContext.current
     val density = LocalDensity.current.density
@@ -355,6 +359,7 @@ fun GraphScreen(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 )
             }
+            SpaceFilterChip(spaceFilter, onChooseFilter, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
             when {
                 graph == null || index == null || visible == null -> Unit
                 graph.nodes.isEmpty() -> EmptyState(
@@ -986,6 +991,7 @@ private fun GraphList(index: GraphIndex, filter: GraphFilter, selected: String?,
                     KindBadge(node, size = 32.dp)
                     Column(Modifier.weight(1f)) {
                         Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        SpaceTag(node.spaceId)
                         Text(node.label, style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis)
                     }
                 }
@@ -1082,6 +1088,7 @@ private fun DetailsSheet(
                 IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Close details") }
             }
             Text(node.label, style = MaterialTheme.typography.titleMedium)
+            SpaceTag(node.spaceId)
             val meta = buildList {
                 if (node.kind == "claim") node.detail?.takeIf { ClaimState.fromWire(it) == null }?.let { add(it.replace('_', ' ')) }
                 if (node.kind == "evidence") node.detail?.let { add(sourceLabel(it)) }

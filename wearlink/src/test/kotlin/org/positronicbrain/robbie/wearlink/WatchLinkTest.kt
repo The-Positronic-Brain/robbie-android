@@ -240,4 +240,21 @@ class InboxTest {
         assertTrue(inbox.waiting().isEmpty())
         assertFalse(inbox.has(header.id))
     }
+
+    @Test
+    fun `a header without an owner mark is still read, and a mark survives the trip`() {
+        val old = """{"v":1,"id":"watch-note-0001","recorded_at":1,"duration_ms":1,""" +
+            """"media_type":"audio/ogg","byte_size":1,"sha256":"${"a".repeat(64)}"}"""
+        val header = WatchNoteHeader.decode(old)!!
+        assertEquals(null, header.ownerTag)
+        assertEquals("mark-1", WatchNoteHeader.decode(header.copy(ownerTag = "mark-1").encode())!!.ownerTag)
+    }
+
+    @Test
+    fun `the watch takes a mark only when there is exactly one`() {
+        assertEquals("a", WatchLink.ownerTagFrom(listOf("a", "a", "")))
+        assertEquals(null, WatchLink.ownerTagFrom(listOf("")))
+        assertEquals(null, WatchLink.ownerTagFrom(emptyList()))
+        assertEquals(null, WatchLink.ownerTagFrom(listOf("a", "b")))
+    }
 }

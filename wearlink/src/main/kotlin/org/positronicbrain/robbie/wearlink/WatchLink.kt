@@ -31,6 +31,17 @@ object WatchLink {
     const val CAPABILITY = "robbie_phone_receiver"
     const val PATH_NOTE = "/robbie/voice-note"
     const val PATH_ACK = "/robbie/voice-note-ack"
+
+    /**
+     * A data item the phone keeps for the watch: an opaque mark of the current pairing under
+     * [KEY_OWNER_TAG], empty when withdrawn. The watch stores it with each note it records.
+     */
+    const val PATH_OWNER_TAG = "/robbie/owner-tag"
+    const val KEY_OWNER_TAG = "tag"
+
+    /** The one mark among the values the Data Layer holds; null when none, or they disagree. */
+    fun ownerTagFrom(values: List<String?>): String? =
+        values.filterNot { it.isNullOrEmpty() }.distinct().singleOrNull()
     const val VERSION = 1
 
     /** A recording is minutes of 24 kbps speech; anything near this is not one of ours. */
@@ -57,6 +68,8 @@ data class WatchNoteHeader(
     @SerialName("media_type") val mediaType: String,
     @SerialName("byte_size") val byteSize: Long,
     val sha256: String,
+    /** The mark the watch held when this was recorded; null from a watch app that sends none. */
+    @SerialName("owner_tag") val ownerTag: String? = null,
 ) {
     /** Null when acceptable, otherwise the reason it is not. */
     fun problem(): String? = when {

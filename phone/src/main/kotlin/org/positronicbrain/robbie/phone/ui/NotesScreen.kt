@@ -44,6 +44,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -101,6 +102,12 @@ import org.positronicbrain.robbie.core.AttentionKind
 import org.positronicbrain.robbie.core.AudioEvidence
 import org.positronicbrain.robbie.core.MissionListItem
 import org.positronicbrain.robbie.core.NodeShape
+import org.positronicbrain.robbie.core.NoteCache
+import org.positronicbrain.robbie.core.Space
+import org.positronicbrain.robbie.core.Stray
+import org.positronicbrain.robbie.core.inView
+import org.positronicbrain.robbie.core.isUnresolvedOwner
+import org.positronicbrain.robbie.core.WatchHandoff
 import org.positronicbrain.robbie.core.NoteStage
 import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.core.OutboxNote
@@ -146,6 +153,17 @@ fun NotesScreen(
     onDismissCommand: (PendingCommand) -> Unit,
     onOpenSettings: () -> Unit,
     onDismissMessage: () -> Unit,
+    recordingSpaceId: String?,
+    onChooseDestination: (String) -> Unit,
+    onChooseFilter: (String?) -> Unit,
+    onChooseForRecording: (id: String, spaceId: String) -> Unit,
+    onChooseForCommand: (id: String, spaceId: String) -> Unit,
+    onClaimWatchNote: (String) -> Unit,
+    onDiscardWatchNote: (String) -> Unit,
+    onClaimStray: (String) -> Unit,
+    onDiscardStray: (String) -> Unit,
+    /** The title and voices switch as typed, so that any stop keeps them. */
+    onDescribeRecording: (title: String, diarize: Boolean) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var diarize by rememberSaveable { mutableStateOf(false) }
@@ -178,11 +196,15 @@ fun NotesScreen(
 
     val waiting = state.queued.filter { it.state != OutboxNote.STATE_SENT }
     val waitingCommands = state.queuedCommands.filter { it.state != PendingCommand.STATE_SENT }
-    val missions = state.missions.filter { it.state != "done" && it.state != "archived" }
+    // Narrowed for looking; the counts above stay whole, and capture is not affected.
+    val missions = state.missions.filter {
+        it.state != "done" && it.state != "archived" && inView(it.spaceId, state.viewFilter)
+    }
+    val notes = state.notes.filter { inView(it.spaceId, state.viewFilter) }.take(NoteCache.NOTE_LIMIT)
 
     // Fixed item indices the attention rows scroll to. Header, attention, shortcuts, missions,
     // then "on this phone".
-    val phoneSectionIndex = 3 + (if (missions.isNotEmpty()) 1 else 0)
+    val phoneSectionIndex = 4 + (if (missions.isNotEmpty()) 1 else 0)
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -194,9 +216,15 @@ fun NotesScreen(
                 amplitude = amplitude,
                 motion = motion,
                 title = title,
-                onTitleChange = { title = it },
+                onTitleChange = {
+                    title = it
+                    onDescribeRecording(it, diarize)
+                },
                 diarize = diarize,
-                onDiarizeChange = { diarize = it },
+                onDiarizeChange = {
+                    diarize = it
+                    onDescribeRecording(title, it)
+                },
                 onToggle = {
                     onToggleRecording(title, diarize)
                     if (recording) {
@@ -206,6 +234,12 @@ fun NotesScreen(
                 },
                 onWrite = onWrite,
                 onOpenSearch = onOpenSearch,
+                destination = if (recording) {
+                    state.spaces.firstOrNull { it.id == recordingSpaceId }
+                } else {
+                    state.destination
+                },
+                onChooseDestination = onChooseDestination,
             )
         },
     ) { padding ->
@@ -268,6 +302,15 @@ fun NotesScreen(
                     )
                 }
 
+                // Always one item, so the index above stays stable.
+                item(key = "space-filter") {
+                    SpaceFilterChip(
+                        state.viewFilter,
+                        onChooseFilter,
+                        Modifier.padding(start = 16.dp, top = 12.dp),
+                    )
+                }
+
                 if (missions.isNotEmpty()) {
                     item(key = "missions") {
                         Missions(missions = missions, onOpen = onOpenMission, onOpenAll = onOpenMissions)
@@ -277,20 +320,43 @@ fun NotesScreen(
                 // Always present (possibly empty), so the index the attention rows scroll to is
                 // stable.
                 item(key = "phone-section") {
-                    if (waiting.isNotEmpty() || waitingCommands.isNotEmpty()) {
-                        SectionTitle("On this phone", trailing = "${waiting.size + waitingCommands.size}")
+                    val here = waiting.size + waitingCommands.size + state.unownedWatchNotes.size
+                    if (here > 0 || state.strays.isNotEmpty()) {
+                        SectionTitle("On this phone", trailing = if (here > 0) "$here" else null)
                     }
+                }
+                items(state.unownedWatchNotes, key = { "w-${it.id}" }) { note ->
+                    UnownedWatchRow(
+                        note = note,
+                        onClaim = { onClaimWatchNote(note.id) },
+                        onDiscard = { onDiscardWatchNote(note.id) },
+                    )
+                }
+                items(state.strays, key = { "s-${it.id}" }) { stray ->
+                    StrayRow(
+                        stray = stray,
+                        onClaim = { onClaimStray(stray.id) },
+                        onDiscard = { onDiscardStray(stray.id) },
+                    )
                 }
                 // Queued first, and always visible. A note recorded offline (or on the watch,
                 // which hands over through this same queue) is the one whose status the person
                 // most wants.
                 items(waiting, key = { "q-${it.id}" }) { note ->
-                    QueuedRow(note = note, onDiscard = { onDiscard(note) })
+                    QueuedRow(
+                        note = note,
+                        onDiscard = { onDiscard(note) },
+                        onChoose = { onChooseForRecording(note.id, it) },
+                    )
                 }
                 // Decisions still on this phone (§17.3): a different promise from recordings,
                 // so shown apart from them.
                 items(waitingCommands, key = { "c-${it.clientCommandId}" }) { pending ->
-                    PendingCommandRow(pending, onDismiss = { onDismissCommand(pending) })
+                    PendingCommandRow(
+                        pending,
+                        onDismiss = { onDismissCommand(pending) },
+                        onChoose = { onChooseForCommand(pending.clientCommandId, it) },
+                    )
                 }
 
                 item(key = "notes-title") {
@@ -305,11 +371,11 @@ fun NotesScreen(
                 }
 
                 when {
-                    state.notes.isNotEmpty() -> {
+                    notes.isNotEmpty() -> {
                         // Grouped by day on a single spine: "Today" and "Yesterday" are how
                         // people remember when they said something.
                         var lastDay: String? = null
-                        state.notes.forEachIndexed { index, note ->
+                        notes.forEachIndexed { index, note ->
                             val day = dayLabel(note.occurredAt ?: note.createdAt)
                             if (day != lastDay) {
                                 lastDay = day
@@ -320,7 +386,7 @@ fun NotesScreen(
                             item(key = note.id) {
                                 NoteRow(
                                     note = note,
-                                    last = index == state.notes.lastIndex,
+                                    last = index == notes.lastIndex,
                                     onClick = { onOpen(note.id) },
                                 )
                             }
@@ -328,6 +394,16 @@ fun NotesScreen(
                     }
                     !state.settled && !state.fromCache && waiting.isEmpty() -> {
                         item(key = "loading") { NotesLoading() }
+                    }
+                    state.notes.isNotEmpty() -> {
+                        item(key = "empty-space") {
+                            Text(
+                                "No notes in this space yet.",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                            )
+                        }
                     }
                     waiting.isEmpty() -> {
                         item(key = "empty") { NotesEmpty(offline = state.fromCache || state.error != null) }
@@ -753,6 +829,7 @@ private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) 
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
+                        SpaceTag(mission.spaceId)
                         Text(
                             missionStateLabel(mission.state) +
                                 if (questions > 0) " · $questions ${if (questions == 1) "question" else "questions"}" else "",
@@ -933,6 +1010,7 @@ private fun NoteRow(note: AudioEvidence, last: Boolean, onClick: () -> Unit) {
                 // Recorded as a conversation, transcribed as one voice.
                 if (note.diarizationUnavailable) Pill("One voice only")
             }
+            SpaceTag(note.spaceId)
             note.ingestError?.let {
                 Text(
                     it,
@@ -1054,7 +1132,79 @@ private fun PhoneRow(
 }
 
 @Composable
-private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit) {
+private fun UnownedWatchRow(note: WatchHandoff.Unowned, onClaim: () -> Unit, onDiscard: () -> Unit) {
+    PhoneRow(glyph = R.drawable.ic_lucide_mic, outline = Outline.DOTTED, color = graphColors.evidence) {
+        Text("Watch note with no known owner", style = MaterialTheme.typography.titleSmall)
+        val at = java.time.Instant.ofEpochMilli(note.recordedAtEpochMs).toString()
+        Text(
+            "${dayLabel(at)} ${timeLabel(at)}, ${formatDuration(note.durationMs)}",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(onClick = onClaim, modifier = Modifier.heightIn(min = 48.dp)) { Text("This is mine") }
+            TextButton(onClick = onDiscard, modifier = Modifier.heightIn(min = 48.dp)) { Text("Discard") }
+        }
+    }
+}
+
+/** Something nobody can be shown to own: when and what kind, nothing of what is in it. */
+@Composable
+private fun StrayRow(stray: Stray, onClaim: () -> Unit, onDiscard: () -> Unit) {
+    var confirming by remember { mutableStateOf<Boolean?>(null) }
+    val kind = stray.command?.let(::describeCommand) ?: "Recording"
+    PhoneRow(glyph = R.drawable.ic_lucide_ban, outline = Outline.DOTTED, color = graphColors.evidence) {
+        Text("$kind from an earlier pairing", style = MaterialTheme.typography.titleSmall)
+        val at = java.time.Instant.ofEpochMilli(stray.atEpochMs).toString()
+        Text(
+            "${dayLabel(at)} ${timeLabel(at)}. Not shown or sent." +
+                if (stray.claimable) "" else " It was for a space you cannot write to.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (stray.claimable) {
+                TextButton(onClick = { confirming = true }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("This is mine")
+                }
+            }
+            TextButton(onClick = { confirming = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Discard")
+            }
+        }
+    }
+    val claim = confirming ?: return
+    AlertDialog(
+        onDismissRequest = { confirming = null },
+        title = { Text(if (claim) "Is this yours?" else "Discard this item?") },
+        text = {
+            Text(
+                if (claim) {
+                    "It will be shown to you and sent from your account. Only claim what you made."
+                } else {
+                    "It is deleted from this phone and cannot be recovered. It may be someone else's."
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    confirming = null
+                    if (claim) onClaim() else onDiscard()
+                },
+            ) { Text(if (claim) "This is mine" else "Discard") }
+        },
+        dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
+    )
+}
+
+/** Kept back until its owner says where it goes. */
+private fun needsChoice(owner: String?, spaceId: String, pending: Boolean): Boolean =
+    pending && spaceId.isEmpty() && !isUnresolvedOwner(owner)
+
+@Composable
+private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit, onChoose: (String) -> Unit) {
+    val held = needsChoice(note.accountId, note.spaceId, note.state == OutboxNote.STATE_PENDING)
     val refused = note.state == OutboxNote.STATE_REFUSED
     val g = graphColors
     PhoneRow(
@@ -1063,8 +1213,10 @@ private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit) {
         color = if (refused) g.danger else g.evidence,
     ) {
         Text(note.title ?: "Untitled note", style = MaterialTheme.typography.titleSmall)
+        SpaceTag(note.spaceId)
         Text(
-            "${formatDuration(note.durationMs)}, ${describe(note).replaceFirstChar { it.lowercase() }}",
+            "${formatDuration(note.durationMs)}, " +
+                if (held) "waiting for you to choose a space" else describe(note).replaceFirstChar { it.lowercase() },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1077,7 +1229,8 @@ private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit) {
         note.lastError?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
-        if (refused) {
+        if (held) ChooseSpaceButton(onChoose)
+        if (refused || held) {
             TextButton(onClick = onDiscard, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Text("Discard this recording")
             }
@@ -1090,7 +1243,7 @@ private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit) {
  * and "tried four times and failed" look identical otherwise.
  */
 private fun describe(note: OutboxNote): String = when {
-    note.state == OutboxNote.STATE_REFUSED -> "The server refused this"
+    note.state == OutboxNote.STATE_REFUSED -> "Not sent"
     note.state == OutboxNote.STATE_SENT -> "Sent"
     note.state == OutboxNote.STATE_SENDING -> "Sending"
     note.attempts > 0 -> "Not sent yet, tried ${note.attempts} times"
@@ -1098,7 +1251,8 @@ private fun describe(note: OutboxNote): String = when {
 }
 
 @Composable
-private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit) {
+private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit, onChoose: (String) -> Unit) {
+    val held = needsChoice(command.accountId, command.spaceId, command.state == PendingCommand.STATE_PENDING)
     val refused = command.state == PendingCommand.STATE_REFUSED
     val g = graphColors
     PhoneRow(
@@ -1107,11 +1261,14 @@ private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit) {
         color = if (refused) g.danger else g.claim,
     ) {
         Text(describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
+        SpaceTag(command.spaceId)
         // A refusal is the server's considered answer and will not change on its own.
         command.refusedReason?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         } ?: Text(
-            if (command.attempts > 0) {
+            if (held) {
+                "Waiting for you to choose a space"
+            } else if (command.attempts > 0) {
                 "Not sent yet, tried ${command.attempts} times"
             } else {
                 "Waiting for a connection"
@@ -1122,6 +1279,7 @@ private fun PendingCommandRow(command: PendingCommand, onDismiss: () -> Unit) {
         command.lastError?.takeIf { command.refusedReason == null }?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        if (held) ChooseSpaceButton(onChoose)
         if (refused) {
             TextButton(onClick = onDismiss, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Text("Dismiss")
@@ -1172,6 +1330,8 @@ private fun CaptureDock(
     onToggle: () -> Unit,
     onWrite: () -> Unit,
     onOpenSearch: () -> Unit,
+    destination: Space?,
+    onChooseDestination: (String) -> Unit,
 ) {
     val live = recordingColor
     // MediaRecorder reports 0..32767. The square root keeps a quiet voice visible.
@@ -1241,6 +1401,13 @@ private fun CaptureDock(
                     Switch(checked = diarize, onCheckedChange = null)
                 }
             }
+
+            DestinationChip(
+                destination,
+                onChooseDestination,
+                Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp),
+                locked = recording,
+            )
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,

@@ -32,6 +32,10 @@ class UploadWorker(context: Context, params: WorkerParameters) : CoroutineWorker
         return try {
             // Notes handed over by the watch join the outbox first, so this same drain sends
             // them. If the space is not known yet they stay put and the next run tries again.
+            // Who this is and what they may write, before anything is sent. Best-effort: offline
+            // the queues simply wait, as they would anyway.
+            val started = app.pairing
+            runCatching { app.client()?.let { app.syncAccount(started, it) } }
             app.watchHandoff.adopt()
             val uploads = uploader.drain()
             /**

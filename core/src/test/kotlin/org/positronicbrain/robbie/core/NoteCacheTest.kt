@@ -64,6 +64,9 @@ class NoteCacheTest {
         override suspend fun clearMissions() = Unit
         override suspend fun clearNotes() = Unit
         override suspend fun clearTranscripts() = Unit
+        override suspend fun deleteNotesOutside(keep: List<String>) = Unit
+        override suspend fun deleteMissionsOutside(keep: List<String>) = Unit
+        override suspend fun deleteNotifications(ids: List<String>) = Unit
     }
 
     private fun notification(

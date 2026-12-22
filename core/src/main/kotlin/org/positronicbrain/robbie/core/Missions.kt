@@ -88,6 +88,9 @@ data class MissionArtifact(
 @Serializable
 data class MissionSnapshot(
     val mission: Mission,
+    /** What the next command on this mission names as `expected_version`; null from an older server. */
+    val version: Int? = null,
+    /** A journal position, for context packs. Never an `expected_version`. */
     val revision: Int = 0,
     @SerialName("open_loops") val openLoops: List<OpenLoop> = emptyList(),
     @SerialName("recent_decisions") val recentDecisions: List<MissionDecision> = emptyList(),

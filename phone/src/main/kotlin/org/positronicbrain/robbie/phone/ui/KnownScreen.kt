@@ -73,6 +73,8 @@ fun KnownScreen(
     onWithdraw: (Belief, String) -> Unit,
     onOpenGraph: () -> Unit,
     onDismissMessage: () -> Unit,
+    filter: String?,
+    onChooseFilter: (String?) -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
 
@@ -84,10 +86,10 @@ fun KnownScreen(
         }
     }
 
-    var filter by remember { mutableStateOf("") }
+    var words by remember { mutableStateOf("") }
     var withdrawing by remember { mutableStateOf<Belief?>(null) }
     val waiting = queuedWithdrawals(queuedCommands)
-    val shown = beliefs.orEmpty().filter { containsFolded(it.statement, filter) }
+    val shown = beliefs.orEmpty().filter { containsFolded(it.statement, words) }
 
     val scroll = androidx.compose.material3.TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -127,11 +129,13 @@ fun KnownScreen(
                     )
                 }
 
+                item { SpaceFilterChip(filter, onChooseFilter) }
+
                 if (!beliefs.isNullOrEmpty()) {
                     item {
                         OutlinedTextField(
-                            value = filter,
-                            onValueChange = { filter = it },
+                            value = words,
+                            onValueChange = { words = it },
                             placeholder = { Text("Filter what you know") },
                             singleLine = true,
                             shape = RoundedCornerShape(28.dp),
@@ -179,7 +183,7 @@ fun KnownScreen(
                         KindEmptyState(
                             NodeShape.ROUNDED_SQUARE, graphColors.claim, R.drawable.ic_lucide_search,
                             title = "Nothing matches",
-                            detail = "No accepted claim contains \"${filter.trim()}\".",
+                            detail = "No accepted claim contains \"${words.trim()}\".",
                         )
                     }
                 }
@@ -187,8 +191,8 @@ fun KnownScreen(
                 if (shown.isNotEmpty()) {
                     item {
                         ListHeading(
-                            if (filter.isBlank()) "Believed" else "Matching",
-                            if (filter.isBlank()) "${shown.size}" else "${shown.size} of ${beliefs.orEmpty().size}",
+                            if (words.isBlank()) "Believed" else "Matching",
+                            if (words.isBlank()) "${shown.size}" else "${shown.size} of ${beliefs.orEmpty().size}",
                         )
                     }
                     items(shown, key = { it.id }) { belief ->
@@ -253,6 +257,7 @@ private fun BeliefCard(belief: Belief, queued: Boolean, onWithdraw: () -> Unit) 
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(belief.statement, style = MaterialTheme.typography.bodyLarge)
+                SpaceTag(belief.spaceId)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Memory Gold: a person accepted this, the one thing gold means.
                     Pill("Accepted by you", humanAuthorityColor)

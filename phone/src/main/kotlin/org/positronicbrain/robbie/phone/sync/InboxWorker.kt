@@ -38,10 +38,16 @@ class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
         val client = app.client() ?: return Result.success()
 
         return try {
+            // First, so access taken away is applied even while the app is closed.
+            val version = app.syncAccount(started, client)?.version ?: return Result.success()
+            val visible = app.accounts.book.value.spaces.map { it.id }.toSet()
+            fun List<org.positronicbrain.robbie.core.Notification>.mine() =
+                filter { it.spaceId == null || it.spaceId in visible }
+
             // The inbox itself, so the screen has something to show offline (§17.1).
             val all = client.notifications(all = true)
-            app.cacheIfCurrent(started) { app.cache.putNotifications(all.items) }
-            if (started != app.pairing) return Result.success()
+            app.cacheIfCurrent(started, version) { app.cache.putNotifications(all.items.mine()) }
+            if (!app.holds(started, version)) return Result.success()
 
             val undelivered = client.notifications(undelivered = true)
 
@@ -51,8 +57,8 @@ class InboxWorker(context: Context, params: WorkerParameters) : CoroutineWorker(
              * restarted* poll from repeating what this phone showed before the server's mark
              * arrived. Either alone leaves a case where the same news buzzes twice.
              */
-            app.cacheIfCurrent(started) {
-                val fresh = app.cache.notPostedYet(undelivered.items)
+            app.cacheIfCurrent(started, version) {
+                val fresh = app.cache.notPostedYet(undelivered.items.mine())
                 val posted = fresh.filter { app.postIfCurrent(started, it) }
 
                 // Only what was actually shown. A post refused because the permission is not

@@ -21,6 +21,8 @@ import java.time.Instant
  */
 class Uploader(
     private val dao: OutboxDao,
+    /** The signed-in account: only its recordings are ever sent. */
+    private val accountFor: () -> String? = { null },
     private val clientFor: () -> UploadApi?,
 ) {
 
@@ -32,7 +34,8 @@ class Uploader(
         var refused = 0
         var deferred = 0
 
-        for (note in dao.pending()) {
+        val account = accountFor()
+        for (note in dao.pending().filter { it.accountId == account && it.spaceId.isNotEmpty() }) {
             when (send(client, note)) {
                 Outcome.SENT -> sent += 1
                 Outcome.REFUSED -> refused += 1

@@ -56,6 +56,8 @@ data class PendingCommand(
      * writes one after the other.
      */
     val followUpState: String? = null,
+    /** Whose it is. Null only for rows written before accounts were recorded. */
+    val accountId: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -134,6 +136,15 @@ interface CommandDao {
 
     @Query("SELECT refusedReason FROM pending_commands WHERE clientCommandId = :id")
     suspend fun refusedReason(id: String): String?
+
+    @Query("SELECT * FROM pending_commands")
+    suspend fun all(): List<PendingCommand>
+
+    @Query("UPDATE pending_commands SET accountId = :accountId WHERE clientCommandId = :id")
+    suspend fun claim(id: String, accountId: String)
+
+    @Query("UPDATE pending_commands SET spaceId = :spaceId WHERE clientCommandId = :id")
+    suspend fun setSpace(id: String, spaceId: String)
 
     @Query("DELETE FROM pending_commands WHERE clientCommandId = :id")
     suspend fun delete(id: String)

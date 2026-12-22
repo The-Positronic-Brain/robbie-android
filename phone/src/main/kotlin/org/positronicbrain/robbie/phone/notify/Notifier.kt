@@ -140,6 +140,11 @@ class Notifier(private val context: Context) {
         )
     }
 
+    /** Take down everything posted: it may name things this phone no longer shows. */
+    fun cancelAll() {
+        NotificationManagerCompat.from(context).cancelAll()
+    }
+
     companion object {
         const val CHANNEL_TRANSCRIPTS = "transcripts"
         const val CHANNEL_PROBLEMS = "problems"

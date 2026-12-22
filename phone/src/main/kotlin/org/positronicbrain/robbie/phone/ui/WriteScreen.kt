@@ -23,6 +23,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import org.positronicbrain.robbie.core.MAX_NOTE_CHARS
+import org.positronicbrain.robbie.core.Space
 
 /**
  * Writing a note (§11.2, §17.3) — for a meeting, a library, or anywhere speaking is not an
@@ -39,6 +40,8 @@ fun WriteScreen(
     /** Filled when another app shared something; the person edits it before saving. */
     initialTitle: String = "",
     initialText: String = "",
+    destination: Space?,
+    onChooseDestination: (String) -> Unit,
     /**
      * Called with a callback the caller runs exactly once: null when the note is stored on this
      * phone, or the reason it is not.
@@ -88,6 +91,7 @@ fun WriteScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            DestinationChip(destination, onChooseDestination)
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },

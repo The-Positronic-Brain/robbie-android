@@ -75,6 +75,7 @@ data class CachedMission(
     @PrimaryKey val id: String,
     val title: String,
     val state: String,
+    val spaceId: String? = null,
 )
 
 @Dao
@@ -85,9 +86,8 @@ interface CacheDao {
     /**
      * Everything remembered, newest first.
      *
-     * Not filtered by space, deliberately. The filter would need the space ids, and the call
-     * that supplies them is `/v1/me` — the one that fails offline, which is the only time this
-     * read matters. The cache is emptied on sign-out, so what is in it is this person's.
+     * Not filtered by space here: a space that is lost is deleted outright ([NoteCache.keepOnly]),
+     * and the cache is emptied on sign-out, so what is in it is this person's to read.
      */
     @Query("SELECT * FROM cached_notes ORDER BY occurredAtEpochMs DESC LIMIT :limit")
     suspend fun notes(limit: Int): List<CachedNote>
@@ -118,6 +118,15 @@ interface CacheDao {
 
     @Query("DELETE FROM cached_missions")
     suspend fun clearMissions()
+
+    @Query("DELETE FROM cached_notes WHERE spaceId NOT IN (:keep)")
+    suspend fun deleteNotesOutside(keep: List<String>)
+
+    @Query("DELETE FROM cached_missions WHERE spaceId IS NULL OR spaceId NOT IN (:keep)")
+    suspend fun deleteMissionsOutside(keep: List<String>)
+
+    @Query("DELETE FROM cached_notifications WHERE id IN (:ids)")
+    suspend fun deleteNotifications(ids: List<String>)
 
     /** Signing out leaves nothing of the previous person behind (§19.5). */
     @Query("DELETE FROM cached_notes")
@@ -161,13 +170,21 @@ interface CacheDao {
  * A thin layer over [CacheDao] rather than JSON handling scattered through a view model: what is
  * stored is the wire shape, and decoding it is the one place that can go wrong.
  */
-class NoteCache(private val dao: CacheDao) {
+class NoteCache(
+    private val dao: CacheDao,
+    /** False when what is stored may not be shown to whoever is asking. */
+    private val readable: () -> Boolean = { true },
+    /** The spaces that may be stored, or null for any. */
+    private val visible: () -> Set<String>? = { null },
+) {
+    private fun storable(spaceId: String?): Boolean = visible().let { it == null || spaceId in it }
+
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
     suspend fun putNotes(spaceIds: List<String>, notes: List<AudioEvidence>) {
         dao.putNotes(
-            notes.map { note ->
+            notes.filter { storable(it.spaceId) }.map { note ->
                 CachedNote(
                     id = note.id,
                     spaceId = note.spaceId,
@@ -181,14 +198,15 @@ class NoteCache(private val dao: CacheDao) {
         dao.pruneTranscripts()
     }
 
-    suspend fun notes(limit: Int = NOTE_LIMIT): List<AudioEvidence> =
-        dao.notes(limit).mapNotNull { row ->
+    suspend fun notes(limit: Int = Int.MAX_VALUE): List<AudioEvidence> =
+        (if (readable()) dao.notes(limit) else emptyList()).mapNotNull { row ->
             // A row that will not decode is a row written by an older build. Dropping it is
             // right: it is a cache, and the server has the real answer.
             runCatching { json.decodeFromString(AudioEvidence.serializer(), row.json) }.getOrNull()
         }
 
     suspend fun putTranscript(detail: AudioEvidenceDetail) {
+        if (!storable(detail.spaceId)) return
         dao.putTranscript(
             CachedTranscript(
                 evidenceId = detail.id,
@@ -203,7 +221,7 @@ class NoteCache(private val dao: CacheDao) {
 
     /** The transcript of a note this phone has opened before, or null if it never has. */
     suspend fun transcript(evidenceId: String): List<TranscriptSegment>? =
-        dao.transcript(evidenceId)?.let { row ->
+        (if (readable()) dao.transcript(evidenceId) else null)?.let { row ->
             runCatching {
                 json.decodeFromString(ListSerializer(TranscriptSegment.serializer()), row.json)
             }.getOrNull()
@@ -235,11 +253,11 @@ class NoteCache(private val dao: CacheDao) {
 
     suspend fun putMissions(missions: List<MissionListItem>) {
         dao.clearMissions()
-        dao.putMissions(missions.map { CachedMission(it.id, it.title, it.state) })
+        dao.putMissions(missions.filter { storable(it.spaceId) }.map { CachedMission(it.id, it.title, it.state, it.spaceId) })
     }
 
     suspend fun missions(): List<MissionListItem> =
-        dao.missions().map { MissionListItem(it.id, it.title, it.state) }
+        (if (readable()) dao.missions() else emptyList()).map { MissionListItem(it.id, it.title, it.state, it.spaceId) }
 
     /**
      * Merge what the server has into what this phone remembers.
@@ -252,7 +270,7 @@ class NoteCache(private val dao: CacheDao) {
         val known = dao.notifications(NOTIFICATION_LIMIT).associateBy { it.id }
 
         dao.putNotifications(
-            notifications.map { notification ->
+            notifications.filter { it.spaceId == null || storable(it.spaceId) }.map { notification ->
                 val local = known[notification.id]
                 CachedNotification(
                     id = notification.id,
@@ -302,6 +320,9 @@ class NoteCache(private val dao: CacheDao) {
      * happens.
      */
     suspend fun notifications(limit: Int = NOTIFICATION_LIMIT): List<Notification> =
+        if (readable()) stored(limit) else emptyList()
+
+    private suspend fun stored(limit: Int): List<Notification> =
         dao.notifications(limit).mapNotNull { row ->
             runCatching { json.decodeFromString(Notification.serializer(), row.json) }
                 .getOrNull()
@@ -311,11 +332,21 @@ class NoteCache(private val dao: CacheDao) {
                 }
         }
 
-    suspend fun unreadCount(): Int = dao.unreadCount()
+    suspend fun unreadCount(): Int = if (readable()) dao.unreadCount() else 0
 
     suspend fun markRead(ids: List<String>?) {
         val now = System.currentTimeMillis()
         if (ids == null) dao.markAllRead(now) else dao.markRead(ids, now)
+    }
+
+    /** Forget everything from spaces outside [spaceIds] (access that was taken away). */
+    suspend fun keepOnly(spaceIds: Set<String>) {
+        val keep = spaceIds.toList()
+        dao.deleteNotesOutside(keep)
+        dao.pruneTranscripts()
+        dao.deleteMissionsOutside(keep)
+        val gone = stored(NOTIFICATION_LIMIT).filter { it.spaceId != null && it.spaceId !in spaceIds }
+        if (gone.isNotEmpty()) dao.deleteNotifications(gone.map { it.id })
     }
 
     suspend fun clear() {

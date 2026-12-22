@@ -47,7 +47,7 @@ class MissionsTest {
               "objective":"Close the audit","definition_of_done":"Signed report","state":"active","state_reason":null,
               "priority":0,"due_at":null,"closed_at":null,"created_by":null,"created_at":"2026-12-01T00:00:00Z",
               "updated_at":"2026-12-01T00:00:00Z","sensitivity":"internal"},
-             "revision":4,
+             "version":2,"revision":4,
              "open_loops":[{"id":"l1","question":"Who signs?","loop_type":"waiting_on","blocked_on":"Lucia",
                "due_at":null,"proposed_answer":"Ines signs","proposed_at":"2026-12-02T00:00:00Z"}],
              "recent_decisions":[],"verified_claims":[{"id":"c1","statement":"The report is due Friday","confidence":null}],
@@ -55,6 +55,8 @@ class MissionsTest {
         """.trimIndent()
         val snapshot = json.decodeFromString(MissionSnapshot.serializer(), body)
         assertEquals("Signed report", snapshot.mission.definitionOfDone)
+        // Two different numbers: only the version may go out as `expected_version`.
+        assertEquals(2, snapshot.version)
         assertEquals(4, snapshot.revision)
         assertEquals("Ines signs", snapshot.openLoops.single().proposedAnswer)
         assertEquals(OpenQuestionState.PROPOSED, openQuestionState(snapshot.openLoops.single()))

@@ -99,6 +99,7 @@ import org.positronicbrain.robbie.core.openQuestionState
 import org.positronicbrain.robbie.core.openQuestionTotal
 import org.positronicbrain.robbie.core.orderOpenQuestions
 import org.positronicbrain.robbie.core.timelineNewestFirst
+import org.positronicbrain.robbie.core.Space
 import org.positronicbrain.robbie.phone.R
 
 /*
@@ -147,6 +148,8 @@ fun MissionsScreen(
     onNew: () -> Unit,
     onOpenQuestions: () -> Unit,
     onDismissMessage: () -> Unit,
+    filter: String?,
+    onChooseFilter: (String?) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     ShowMessages(message, snackbar, onDismissMessage)
@@ -175,6 +178,9 @@ fun MissionsScreen(
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+                item(key = "space-filter") {
+                    SpaceFilterChip(filter, onChooseFilter, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
                 if (error != null) item(key = "error") {
                     ErrorBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
@@ -333,6 +339,7 @@ private fun MissionCard(mission: MissionListItem, movingTo: String?, onClick: ()
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                 )
+                SpaceTag(mission.spaceId)
                 mission.objective?.takeIf { it.isNotBlank() }?.let {
                     Text(
                         it,
@@ -391,6 +398,7 @@ private fun PendingMissionCard(mission: PendingMission) {
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(mission.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                SpaceTag(mission.spaceId)
                 if (mission.objective.isNotBlank()) {
                     Text(
                         mission.objective,
@@ -401,7 +409,10 @@ private fun PendingMissionCard(mission: PendingMission) {
                     )
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
-                    Pill("Waiting to send", MaterialTheme.colorScheme.primary)
+                    Pill(
+                        if (mission.spaceId.isEmpty()) "Choose its space on the home screen" else "Waiting to send",
+                        MaterialTheme.colorScheme.primary,
+                    )
                     Pill(if (mission.willBe == MissionStates.ACTIVE) "Will start" else "Draft")
                 }
             }
@@ -473,6 +484,8 @@ fun NewMissionScreen(
     error: String?,
     onBack: () -> Unit,
     onCreate: (title: String, objective: String, doneWhen: String, start: Boolean) -> Unit,
+    destination: Space?,
+    onChooseDestination: (String) -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var objective by rememberSaveable { mutableStateOf("") }
@@ -524,6 +537,7 @@ fun NewMissionScreen(
                 )
             }
             error?.let { ErrorBanner(it) }
+            DestinationChip(destination, onChooseDestination)
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it.take(300) },
@@ -982,6 +996,8 @@ fun OpenQuestionsScreen(
     onAnswer: (OpenQuestion, String) -> Unit,
     onDismissProposal: (OpenQuestion) -> Unit,
     onDismissMessage: () -> Unit,
+    filter: String?,
+    onChooseFilter: (String?) -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     ShowMessages(message, snackbar, onDismissMessage)
@@ -1000,6 +1016,9 @@ fun OpenQuestionsScreen(
             modifier = Modifier.padding(padding).fillMaxSize(),
         ) {
             LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 32.dp)) {
+                item(key = "space-filter") {
+                    SpaceFilterChip(filter, onChooseFilter, Modifier.padding(horizontal = 16.dp, vertical = 4.dp))
+                }
                 if (error != null) item(key = "error") {
                     ErrorBanner(error, Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
                 }
@@ -1085,6 +1104,7 @@ fun QuestionCard(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SpaceTag(question.spaceId)
             val missionTitle = question.missionTitle
             if (showMission && question.missionId != null && missionTitle != null) {
                 Row(

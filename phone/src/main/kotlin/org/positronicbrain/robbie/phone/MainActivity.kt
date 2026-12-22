@@ -26,6 +26,7 @@ import androidx.navigation.compose.rememberNavController
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.positronicbrain.robbie.core.sharedDraft
+import org.positronicbrain.robbie.core.CapturePhase
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 import org.positronicbrain.robbie.phone.audio.RecordingService
 import org.positronicbrain.robbie.phone.notify.Notifier
@@ -95,18 +96,14 @@ class MainActivity : ComponentActivity() {
                     },
                 )
                 val state by model.state.collectAsState()
-                val recorder by RecordingService.recordingState.collectAsState()
-                val navController = rememberNavController()
+                val recorder by app.capture.state.collectAsState()
+                // Starting counts: the button already shows Stop, which is what a tap then does.
+                val recording = recorder.phase == CapturePhase.STARTING ||
+                    recorder.phase == CapturePhase.RECORDING
                 val scope = rememberCoroutineScope()
 
                 var elapsed by remember { mutableLongStateOf(0L) }
                 var amplitude by remember { mutableIntStateOf(0) }
-                var pendingTitle by remember { mutableStateOf("") }
-                var pendingDiarize by remember { mutableStateOf(false) }
-                // Set by the first Stop; the recording is still finishing until it comes back,
-                // so a second tap must not replace the title and voices with the cleared ones.
-                var stopRequested by remember { mutableStateOf(false) }
-
                 /*
                  * The elapsed time is measured from the service's own start point, not from
                  * when this screen noticed. A rotation, or coming back to a recording already
@@ -115,9 +112,10 @@ class MainActivity : ComponentActivity() {
                  * The level is read on the same loop, and only here: `getMaxAmplitude` resets
                  * its own counter on every call, so a second reader would halve both.
                  */
-                LaunchedEffect(recorder.recording) {
-                    while (recorder.recording) {
-                        elapsed = SystemClock.elapsedRealtime() - recorder.startedAtElapsed
+                LaunchedEffect(recorder.phase) {
+                    // Read only while recording: the recorder is closed off this thread.
+                    while (app.capture.phase == CapturePhase.RECORDING) {
+                        elapsed = SystemClock.elapsedRealtime() - recorder.startedAt
                         amplitude = RecordingService.currentAmplitude()
                         delay(100)
                     }
@@ -135,22 +133,6 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // A finished recording arrives here rather than as a return value, because the
-                // service outlives this activity and may finish while it is gone.
-                LaunchedEffect(Unit) {
-                    RecordingService.recordings.collect { recording ->
-                        if (recording != null) {
-                            model.enqueue(recording, pendingTitle, pendingDiarize)
-                            pendingTitle = ""
-                            pendingDiarize = false
-                            stopRequested = false
-                            // Ask for a drain now. WorkManager waits for a connection if there
-                            // is none, which is the whole point of asking rather than sending.
-                            UploadWorker.enqueue(this@MainActivity)
-                        }
-                    }
-                }
-
                 if (!state.paired) {
                     PairScreen(
                         loading = state.loading,
@@ -164,6 +146,9 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 } else {
+                    // Inside this branch, so unpairing discards the back stack and whatever
+                    // was typed on any of its screens.
+                    val navController = rememberNavController()
                     // Tapping the notification in the shade is reading it. Consumed once, so
                     // rotating the screen does not send the same mark twice.
                     LaunchedEffect(pendingNotificationId) {
@@ -197,35 +182,36 @@ class MainActivity : ComponentActivity() {
                         state = state,
                         model = model,
                         player = player,
-                        recording = recorder.recording,
+                        recording = recording,
                         elapsedMs = elapsed,
                         amplitude = amplitude,
                         // Read through a counter that changes when the dialog returns, so the
                         // banner in Settings disappears the moment the person grants it.
                         notificationsPermitted = permissionAsked.let { app.notifier.permitted() },
                         serverAddress = app.credentials.load()?.baseUrl,
+                        recordingSpaceId = recorder.spaceId,
+                        onUnpaired = {
+                            // Stopped, not dropped: it is filed for the person who started it.
+                            // Even before the microphone is open: that start is then dropped.
+                            app.capture.stop()
+                            player.release()
+                            pendingNote = null
+                            pendingNotificationId = null
+                            pendingShare = null
+                        },
                         onToggleRecording = { title, diarize ->
-                            if (recorder.recording) {
-                                // The home screen lets a title and the voices switch be set
-                                // while recording, so they are taken again on the way out. The
-                                // recording comes back after this, and is filed with them.
-                                if (!stopRequested) {
-                                    pendingTitle = title
-                                    pendingDiarize = diarize
-                                    stopRequested = true
+                            // The home screen lets a title and the voices switch be set while
+                            // recording, so they go with the stop.
+                            RecordingService.toggle(this@MainActivity, title, diarize) {
+                                if (ensurePermissions()) {
+                                    model.captureTarget()?.let { model.newRecordingFile() to it }
+                                } else {
+                                    null
                                 }
-                                RecordingService.stop(this@MainActivity)
-                            } else if (ensurePermissions()) {
-                                // Held until the recording comes back, because the service
-                                // knows nothing about titles and should not have to.
-                                pendingTitle = title
-                                pendingDiarize = diarize
-                                stopRequested = false
-                                RecordingService.start(
-                                    this@MainActivity,
-                                    model.newRecordingFile(),
-                                )
                             }
+                        },
+                        onDescribeRecording = { title, diarize ->
+                            app.capture.describe(title, diarize)
                         },
                         onRequestNotificationPermission = { ensureNotificationPermission() },
                         onLoadPlayback = { evidenceId ->

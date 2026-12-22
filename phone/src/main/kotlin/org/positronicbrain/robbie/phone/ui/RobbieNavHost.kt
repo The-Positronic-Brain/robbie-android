@@ -1,6 +1,7 @@
 package org.positronicbrain.robbie.phone.ui
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -13,6 +14,8 @@ import androidx.navigation.navArgument
 import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.decidedOpenLoopId
+import org.positronicbrain.robbie.core.inSpaces
+import org.positronicbrain.robbie.core.inView
 import org.positronicbrain.robbie.core.pendingMissionMoves
 import org.positronicbrain.robbie.core.pendingMissions
 import org.positronicbrain.robbie.core.refusedMissions
@@ -60,7 +63,12 @@ fun RobbieNavHost(
     amplitude: Int,
     notificationsPermitted: Boolean,
     serverAddress: String?,
+    /** The destination of the recording in progress, fixed when it started. */
+    recordingSpaceId: String?,
+    /** Run after unpairing, for what only the activity holds. */
+    onUnpaired: () -> Unit,
     onToggleRecording: (title: String, diarize: Boolean) -> Unit,
+    onDescribeRecording: (title: String, diarize: Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onLoadPlayback: (String) -> Unit,
 ) {
@@ -74,6 +82,11 @@ fun RobbieNavHost(
     val pendingNew = pendingMissions(state.queuedCommands)
     val pendingMoves = pendingMissionMoves(state.queuedCommands)
 
+    val filter = state.viewFilter
+    // The graph the lists' filter leaves, for the map screen.
+    val graph = remember(state.graph, filter) { state.graph?.inSpaces { inView(it, filter) } }
+
+    CompositionLocalProvider(LocalSpaces provides state.spaces) {
     NavHost(navController = navController, startDestination = Routes.NOTES) {
         composable(Routes.NOTES) {
             NotesScreen(
@@ -97,6 +110,16 @@ fun RobbieNavHost(
                 onDismissCommand = model::dismissCommand,
                 onOpenSettings = { navController.navigate(Routes.SETTINGS) },
                 onDismissMessage = model::dismissMessage,
+                recordingSpaceId = recordingSpaceId,
+                onChooseDestination = model::chooseDestination,
+                onChooseFilter = model::chooseViewFilter,
+                onChooseForRecording = model::chooseForRecording,
+                onChooseForCommand = model::chooseForCommand,
+                onClaimWatchNote = model::claimWatchNote,
+                onDiscardWatchNote = model::discardWatchNote,
+                onClaimStray = model::claimStray,
+                onDiscardStray = model::discardStray,
+                onDescribeRecording = onDescribeRecording,
             )
         }
 
@@ -174,6 +197,8 @@ fun RobbieNavHost(
                 onBack = { navController.popBackStack() },
                 initialTitle = shared?.first.orEmpty(),
                 initialText = shared?.second.orEmpty(),
+                destination = state.destination,
+                onChooseDestination = model::chooseDestination,
                 onSave = { title, text, done ->
                     model.writeNote(title, text) { error ->
                         done(error)
@@ -207,7 +232,9 @@ fun RobbieNavHost(
 
         composable(Routes.KNOWN) {
             KnownScreen(
-                beliefs = state.known,
+                beliefs = state.known?.filter { inView(it.spaceId, filter) },
+                filter = filter,
+                onChooseFilter = model::chooseViewFilter,
                 truncated = state.knownTruncated,
                 missesRecent = state.knownMissesRecent,
                 loading = state.loadingKnown,
@@ -224,7 +251,9 @@ fun RobbieNavHost(
 
         composable(Routes.GRAPH) {
             GraphScreen(
-                graph = state.graph,
+                graph = graph,
+                filter = filter,
+                onChooseFilter = model::chooseViewFilter,
                 layout = state.graphLayout,
                 loading = state.loadingGraph,
                 error = state.error,
@@ -244,8 +273,11 @@ fun RobbieNavHost(
         composable(Routes.MISSIONS) {
             MissionsScreen(
                 // Offline and never loaded: the open missions this phone remembers, not nothing.
-                missions = state.allMissions ?: state.missions.takeIf { it.isNotEmpty() },
-                pending = pendingNew,
+                missions = (state.allMissions ?: state.missions.takeIf { it.isNotEmpty() })
+                    ?.filter { inView(it.spaceId, filter) },
+                filter = filter,
+                onChooseFilter = model::chooseViewFilter,
+                pending = pendingNew.filter { inView(it.spaceId, filter) },
                 refused = refusedMissions(state.queuedCommands),
                 onDismissRefused = { model.dismissCommand(it.command) },
                 moves = pendingMoves,
@@ -263,6 +295,8 @@ fun RobbieNavHost(
 
         composable(Routes.NEW_MISSION) { entry ->
             NewMissionScreen(
+                destination = state.destination,
+                onChooseDestination = model::chooseDestination,
                 error = state.error,
                 onBack = { navController.popBackStack() },
                 onCreate = { title, objective, doneWhen, start ->
@@ -304,7 +338,9 @@ fun RobbieNavHost(
 
         composable(Routes.QUESTIONS) {
             OpenQuestionsScreen(
-                questions = state.openQuestions,
+                questions = state.openQuestions?.filter { inView(it.spaceId, filter) },
+                filter = filter,
+                onChooseFilter = model::chooseViewFilter,
                 loading = state.loadingQuestions,
                 error = state.error,
                 message = state.message,
@@ -347,7 +383,9 @@ fun RobbieNavHost(
                 onSave = model::savePreferences,
                 onRevokeDevice = model::revokeDevice,
                 onRequestNotificationPermission = onRequestNotificationPermission,
+                unsentCount = model.unsentCount(),
                 onUnpair = {
+                    onUnpaired()
                     model.unpair()
                     // Nothing to go back to: the whole stack belonged to a session that no
                     // longer exists.
@@ -355,5 +393,6 @@ fun RobbieNavHost(
                 },
             )
         }
+    }
     }
 }

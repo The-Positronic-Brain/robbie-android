@@ -181,6 +181,7 @@ private fun HitCard(hit: SearchHit, opens: Boolean, onOpen: () -> Unit) {
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 NoteTitle(hit.title?.takeIf { it.isNotBlank() }, hit.titleIsAuto, style = MaterialTheme.typography.titleSmall)
+                SpaceTag(hit.spaceId)
                 hit.citations.take(2).forEach { citation ->
                     Row(Modifier.height(IntrinsicSize.Min)) {
                         Box(

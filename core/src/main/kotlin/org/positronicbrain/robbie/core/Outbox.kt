@@ -54,6 +54,8 @@ data class OutboxNote(
     val attempts: Int = 0,
     val lastError: String? = null,
     val evidenceId: String? = null,
+    /** Whose it is. Null only for rows written before accounts were recorded. */
+    val accountId: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -68,6 +70,10 @@ data class OutboxNote(
 interface OutboxDao {
     @Insert
     suspend fun insert(note: OutboxNote)
+
+    /** For a row whose id is its file's name, so filing it twice is harmless. */
+    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
+    suspend fun insertIfAbsent(note: OutboxNote)
 
     @Query("SELECT * FROM outbox_notes ORDER BY recordedAtEpochMs DESC")
     fun watchAll(): Flow<List<OutboxNote>>
@@ -105,6 +111,18 @@ interface OutboxDao {
     )
     suspend fun markFailure(id: String, state: String, error: String)
 
+    @Query("SELECT * FROM outbox_notes")
+    suspend fun all(): List<OutboxNote>
+
+    @Query("UPDATE outbox_notes SET accountId = :accountId WHERE id = :id")
+    suspend fun claim(id: String, accountId: String)
+
+    @Query("UPDATE outbox_notes SET spaceId = :spaceId WHERE id = :id")
+    suspend fun setSpace(id: String, spaceId: String)
+
+    @Query("UPDATE outbox_notes SET title = NULL WHERE id = :id")
+    suspend fun clearTitle(id: String)
+
     @Query("DELETE FROM outbox_notes WHERE id = :id")
     suspend fun delete(id: String)
 
@@ -122,7 +140,7 @@ interface OutboxDao {
         CachedMission::class,
         CachedNotification::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class OutboxDatabase : RoomDatabase() {
@@ -238,6 +256,20 @@ abstract class OutboxDatabase : RoomDatabase() {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `expectedVersion` INTEGER")
                 db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `followUpState` TEXT")
+            }
+        }
+
+        /**
+         * Records whose each queued row is, and which space a cached mission belongs to. All
+         * nullable: a row with no owner belongs to the pairing that was live at upgrade
+         * ([AccountBook.legacyDevice]), and a mission with no space is dropped at the next sync
+         * and refetched.
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `outbox_notes` ADD COLUMN `accountId` TEXT")
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `accountId` TEXT")
+                db.execSQL("ALTER TABLE `cached_missions` ADD COLUMN `spaceId` TEXT")
             }
         }
     }

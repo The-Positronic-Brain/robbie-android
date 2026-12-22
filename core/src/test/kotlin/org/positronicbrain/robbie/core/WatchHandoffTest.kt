@@ -33,7 +33,7 @@ class WatchHandoffTest {
     }
 
     private fun handoff(space: String?) =
-        WatchHandoff(inbox, recordings, dao) { space }
+        WatchHandoff(inbox, recordings, dao) { space?.let { CaptureTarget("account-1", it) } }
 
     private fun setUp() { inbox = WatchInbox(File(folder.root, "inbox")) }
 
@@ -90,12 +90,51 @@ class WatchHandoffTest {
         assertFalse(inbox.has(header.id))
     }
 
+    @Test
+    fun `a kill before the row commits keeps the note, and the retry makes one row`() = runTest {
+        setUp()
+        val header = arrive("handoff-aaaa-0005")
+        dao.dies = "before"
+        assertTrue(runCatching { handoff("space-1").adopt() }.isFailure)
+
+        // The watch may have deleted its copy: this one must still be there.
+        assertTrue(dao.rows.isEmpty())
+        assertEquals(header.sha256, sha256Hex(inbox.waiting().single().audio))
+        assertTrue(File(recordings, "${header.id}.ogg").exists())
+
+        dao.dies = null
+        assertEquals(1, handoff("space-1").adopt())
+        assertEquals(header.sha256, sha256Of(File(dao.rows.single().filePath)))
+        assertTrue(inbox.waiting().isEmpty())
+    }
+
+    @Test
+    fun `a kill after the row commits does not queue it twice`() = runTest {
+        setUp()
+        arrive("handoff-aaaa-0006")
+        dao.dies = "after"
+        assertTrue(runCatching { handoff("space-1").adopt() }.isFailure)
+        assertEquals(1, inbox.waiting().size)
+
+        dao.dies = null
+        assertEquals(0, handoff("space-1").adopt())
+        assertEquals(1, dao.rows.size)
+        assertTrue(inbox.waiting().isEmpty())
+    }
+
     private fun runBlockingKnown(h: WatchHandoff, id: String) =
         kotlinx.coroutines.runBlocking { h.isKnown(id) }
 
     private class Dao : OutboxDao {
         val rows = mutableListOf<OutboxNote>()
         override suspend fun insert(note: OutboxNote) { rows += note }
+        /** Where the process is killed around the commit: "before", "after" or not at all. */
+        var dies: String? = null
+        override suspend fun insertIfAbsent(note: OutboxNote) {
+            check(dies != "before")
+            if (rows.none { it.id == note.id }) rows += note
+            check(dies != "after")
+        }
         override fun watchAll(): Flow<List<OutboxNote>> = flowOf(rows)
         override suspend fun pending(): List<OutboxNote> = rows.filter { it.state == OutboxNote.STATE_PENDING }
         override fun watchPendingCount(): Flow<Int> = flowOf(rows.size)
@@ -103,6 +142,10 @@ class WatchHandoffTest {
         override suspend fun markProgress(id: String, sent: Long) = Unit
         override suspend fun markSent(id: String, evidenceId: String) = Unit
         override suspend fun markFailure(id: String, state: String, error: String) = Unit
+        override suspend fun all(): List<OutboxNote> = rows.toList()
+        override suspend fun claim(id: String, accountId: String) = Unit
+        override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun clearTitle(id: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
         override suspend fun count(id: String): Int = rows.count { it.id == id }
     }

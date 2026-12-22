@@ -227,6 +227,7 @@ private fun ClaimCard(
                 androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(claim.statement, style = MaterialTheme.typography.bodyLarge)
+                    SpaceTag(claim.spaceId)
                     Text(
                         describe(claim),
                         style = MaterialTheme.typography.labelMedium,

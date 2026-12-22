@@ -46,6 +46,7 @@ class WatchReceiverService : WearableListenerService() {
                         .await()
                     // Adopt now if possible; whatever cannot be adopted yet waits in the inbox.
                     runCatching { app.watchHandoff.adopt() }
+                    app.watchArrivals.value += 1
                     UploadWorker.enqueue(this@WatchReceiverService)
                 }
             }
