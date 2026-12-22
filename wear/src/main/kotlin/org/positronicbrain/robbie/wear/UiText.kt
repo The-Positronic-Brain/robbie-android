@@ -19,8 +19,23 @@ fun pendingLine(pending: Int): String = when (pending) {
 /** Copy shown by the tile for a given recorder state; pure so it can be unit-tested. */
 data class TileText(val headline: String, val buttonLabel: String, val status: String)
 
+/** While recording the queue is not shown: the one thing to say is how to stop. */
 fun tileText(recording: Boolean, pending: Int): TileText = if (recording) {
-    TileText(headline = "Recording…", buttonLabel = "Stop", status = pendingLine(pending))
+    TileText(headline = "Robbie", buttonLabel = "Stop", status = "Recording… tap to stop")
 } else {
-    TileText(headline = "Robbie", buttonLabel = "Record", status = pendingLine(pending))
+    TileText(
+        headline = "Robbie",
+        buttonLabel = "Record",
+        status = if (pending == 0) "Tap to record" else pendingLine(pending),
+    )
+}
+
+/**
+ * [status] as the tile draws it. The break is chosen here, not left to text wrapping, so that
+ * every line stays inside the round screen.
+ */
+fun tileStatusLines(status: String, large: Boolean): String = when {
+    "… " in status -> status.replaceFirst("… ", "…\n")
+    large -> status.replaceFirst(" for ", "\nfor ")
+    else -> status
 }
