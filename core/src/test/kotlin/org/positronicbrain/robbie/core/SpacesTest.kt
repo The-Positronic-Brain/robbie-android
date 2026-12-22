@@ -642,6 +642,10 @@ class SpacesTest {
     }
 
     private class MemoryCommands : CommandDao {
+        override suspend fun insertRow(command: PendingCommand) = error("insert is overridden")
+        override suspend fun insertRowIfAbsent(command: PendingCommand) = error("insert is overridden")
+        override suspend fun lastQueueOrder() = error("insert is overridden")
+        override suspend fun setDecisionVersion(id: String, version: Int) = Unit
         val rows = mutableListOf<PendingCommand>()
         private fun change(id: String, to: (PendingCommand) -> PendingCommand) {
             rows.replaceAll { if (it.clientCommandId == id) to(it) else it }
@@ -703,6 +707,9 @@ class SpacesTest {
             this.items += items
         }
         override suspend fun noteItems(accountId: String) = items.filter { it.accountId == accountId }
+        override suspend fun deleteNote(id: String) = Unit
+        override suspend fun deleteTranscript(id: String) = Unit
+        override suspend fun deleteMission(id: String) = Unit
         override suspend fun deleteNoteItem(accountId: String, id: String) {
             items.removeAll { it.accountId == accountId && it.id == id }
         }

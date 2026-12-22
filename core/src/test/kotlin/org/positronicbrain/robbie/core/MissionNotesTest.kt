@@ -60,11 +60,11 @@ class MissionNotesTest {
             decide(NoteDecision.LINK_NOTE, "b", 5),
             decide(NoteDecision.LINK_NOTE, "z", 6, mission = "other"),
         )
-        val shown = missionNotes(view, commands)!!
+        val shown = missionNotes(view, pendingNoteDecisions(commands))!!
         assertEquals(listOf("c", "b"), shown.linked.map { it.evidenceId })
         assertEquals(listOf(true, false), shown.linked.map { it.waiting })
         assertEquals(listOf("d"), shown.suggested.map { it.evidenceId })
-        assertNull("an older server offers none of it", missionNotes(snapshot(null), commands))
+        assertNull("an older server offers none of it", missionNotes(snapshot(null), pendingNoteDecisions(commands)))
     }
 
     @Test
@@ -80,12 +80,12 @@ class MissionNotesTest {
             confirmed = listOf(NoteMission("m1", "Lease")),
             suggested = listOf(SuggestedMission("m2", "Move", reason = reason)),
         )
-        val before = noteMissionChoices("n1", "porto", answer, missions, emptyList())
+        val before = noteMissionChoices("n1", "porto", answer, missions, emptyMap())
         assertEquals(listOf("m2"), before.addable.map { it.id })
         assertEquals(listOf("m2"), before.suggested.map { it.missionId })
 
         val after = noteMissionChoices(
-            "n1", "porto", answer, missions, listOf(decide(NoteDecision.LINK_NOTE, "n1", 1, "m2")),
+            "n1", "porto", answer, missions, pendingNoteDecisions(listOf(decide(NoteDecision.LINK_NOTE, "n1", 1, "m2"))),
         )
         assertEquals(listOf("m2" to true, "m1" to false), after.linked.map { it.missionId to it.waiting })
         assertTrue(after.suggested.isEmpty() && after.addable.isEmpty())
@@ -120,7 +120,7 @@ class MissionNotesTest {
 
         val left = stillWaiting(
             listOf(waiting("a"), waiting("b")),
-            listOf(decide(NoteDecision.LINK_NOTE, "a", 1), decide(NoteDecision.DISMISS_NOTE, "b", 2)),
+            pendingNoteDecisions(listOf(decide(NoteDecision.LINK_NOTE, "a", 1), decide(NoteDecision.DISMISS_NOTE, "b", 2))),
         )
         assertEquals(listOf("b"), left.map { it.evidenceId })
         assertEquals(listOf("m2"), left.single().missions.map { it.missionId })
@@ -249,9 +249,144 @@ class MissionNotesTest {
         server.moreNotes(query, server.firstPage(query), outbox, commands) {
             assertTrue("shown before the local copy steps back", listed.isEmpty())
             published = it
+            true
         }
         assertEquals(listOf("ev"), published!!.items.map { it.id })
         assertEquals(listOf(sent.clientCommandId), listed)
+    }
+
+    @Test
+    fun `a page nobody shows confirms nothing`() = runTest {
+        val sent = textCaptureCommand("porto", "words", null)
+            .copy(state = PendingCommand.STATE_SENT, evidenceId = "ev")
+        val outbox = object : OutboxDao by unused(OutboxDao::class.java) {
+            override suspend fun all() = emptyList<OutboxNote>()
+        }
+        // Any write would fail: the unused DAO rejects every call.
+        val commands = object : CommandDao by unused(CommandDao::class.java) {
+            override suspend fun all() = listOf(sent)
+        }
+        val server = TwoPages(listOf(note("ev", 1)))
+        val query = NotesQuery(listOf("porto"))
+        server.moreNotes(query, server.firstPage(query), outbox, commands) { false }
+    }
+
+    /** The queue as Room keeps it: the order comes from the DAO's own `insert`. */
+    private class Queue : CommandDao by stub() {
+        val rows = mutableListOf<PendingCommand>()
+        override suspend fun insertRow(command: PendingCommand) { rows += command }
+        override suspend fun lastQueueOrder() = rows.maxOfOrNull { it.queueOrder } ?: 0
+        override suspend fun all() = rows.toList()
+        override suspend fun insert(command: PendingCommand) =
+            insertRow(command.copy(queueOrder = lastQueueOrder() + 1))
+
+        fun answer(index: Int, version: Int?) {
+            rows[index] = rows[index].copy(state = PendingCommand.STATE_SENT, decisionVersion = version)
+        }
+
+        private companion object {
+            fun stub() = java.lang.reflect.Proxy.newProxyInstance(
+                CommandDao::class.java.classLoader, arrayOf(CommandDao::class.java),
+            ) { _, method, _ -> error(method.name) } as CommandDao
+        }
+    }
+
+    private fun PendingCommand.expected() =
+        json.parseToJsonElement(payload).jsonObject["expected_decision_version"]?.toString()?.toInt()
+
+    private val pair = NoteLink("m1", "n1")
+
+    @Test
+    fun `each decision queued on a pair names the one before it`() = runTest {
+        val queue = Queue()
+        suspend fun queue(decision: NoteDecision, seen: Int?, account: String = "ines") =
+            queueNoteDecision(queue, decision, "porto", pair, seen, account)
+
+        assertEquals(3, queue(NoteDecision.LINK_NOTE, 3).expected())
+        assertEquals("behind an unsent one", 4, queue(NoteDecision.UNLINK_NOTE, 3).expected())
+        assertEquals("the undo, with nothing on screen", 5, queue(NoteDecision.LINK_NOTE, null).expected())
+        assertEquals("another account's queue does not count", 3, queue(NoteDecision.LINK_NOTE, 3, "lucia").expected())
+
+        queue.answer(2, 6)
+        assertEquals("what the server answered, over a stale screen", 6, queue(NoteDecision.UNLINK_NOTE, 3).expected())
+        queue.answer(4, 7)
+        assertEquals("a screen newer than the answer", 9, queue(NoteDecision.LINK_NOTE, 9).expected())
+    }
+
+    @Test
+    fun `no version is made up when the server gave none`() = runTest {
+        val queue = Queue()
+        suspend fun queue(seen: Int?) =
+            queueNoteDecision(queue, NoteDecision.LINK_NOTE, "porto", pair, seen, "ines")
+        assertNull(queue(null).expected())
+        assertNull(queue(null).expected())
+        assertFalse("expected_decision_version" in queue.rows.first().payload)
+    }
+
+    @Test
+    fun `two decisions in one millisecond keep the order they were taken in`() = runTest {
+        val queue = Queue()
+        queue.insert(decide(NoteDecision.LINK_NOTE, "n1", 7))
+        queue.insert(decide(NoteDecision.UNLINK_NOTE, "n1", 7))
+        assertEquals(listOf(1L, 2L), queue.rows.map { it.queueOrder })
+        assertEquals(NoteDecision.UNLINK_NOTE, pendingNoteDecisions(queue.rows.reversed()).getValue(pair))
+    }
+
+    @Test
+    fun `the server's decision version is read and kept`() = runTest {
+        val read = json.decodeFromString(
+            NoteMissions.serializer(),
+            """{"evidence_id":"n","confirmed":[{"mission_id":"m","title":"Lease","decision_version":2}],"suggested":[],
+                "dismissed":[{"mission_id":"d","title":"Move","state":"active","decision_version":4}]}""",
+        )
+        val choices = noteMissionChoices("n", "porto", read, emptyList(), emptyMap())
+        assertEquals(2, choices.linked.single().decisionVersion)
+        assertEquals("adding again what was taken out", mapOf("d" to 4), choices.addableVersions)
+    }
+
+    @Test
+    fun `suggestions are asked ten spaces at a time, each batch with its own cursor`() = runTest {
+        val asked = mutableListOf<Pair<Int, String?>>()
+        val server = object : MissionSuggestionsApi {
+            override suspend fun missionSuggestions(spaceIds: List<String>, cursor: String?): MissionSuggestionList {
+                asked += spaceIds.size to cursor
+                val first = spaceIds.first()
+                return if (cursor == null) MissionSuggestionList(emptyList(), "after-$first")
+                else MissionSuggestionList(listOf(waiting("note-$first")), null)
+            }
+        }
+        val found = server.waitingNotes((1..23).map { "s$it" })!!
+        assertEquals(
+            listOf(10 to null, 10 to "after-s1", 10 to null, 10 to "after-s11", 3 to null, 3 to "after-s21"),
+            asked,
+        )
+        assertEquals(setOf("note-s1", "note-s11", "note-s21"), found.map { it.evidenceId }.toSet())
+    }
+
+    @Test
+    fun `only the last question's answer is taken, and only for its own space`() {
+        val requests = LatestRequest<String>()
+        val porto = requests.begin("porto")
+        val meridian = requests.begin("meridian")
+        assertFalse(requests.isCurrent(porto, "porto"))
+        assertFalse(requests.isCurrent(meridian, "porto"))
+        assertTrue(requests.isCurrent(meridian, "meridian"))
+        val choices = EntityChoices("porto", listOf(EntitySummary("e", "porto", "Halcyon")))
+        assertNull(choices.of("meridian"))
+        assertEquals(1, choices.of("porto")!!.size)
+    }
+
+    @Test
+    fun `the queue is read into what the screens show, off the caller's thread`() = runTest {
+        val commands = listOf(
+            decide(NoteDecision.LINK_NOTE, "n1", 1),
+            missionEntitiesCommand("porto", "m1", listOf("e1")),
+            openLoopAnswerCommand("porto", "q1", "yes"),
+        )
+        val view = queuedViewOffMain(commands)
+        assertEquals(NoteDecision.LINK_NOTE, view.noteDecisions.getValue(pair))
+        assertEquals(listOf("e1"), view.entities.getValue("m1"))
+        assertEquals(setOf("q1"), view.answeredLoops)
     }
 
     @Suppress("UNCHECKED_CAST")

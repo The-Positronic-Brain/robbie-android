@@ -291,6 +291,26 @@ class NotesTest {
     }
 
     @Test
+    fun `no preview is made from a note's own text, and old ones are removed`() = runTest {
+        val dao = Saved(noCache())
+        NoteCache(dao).putNoteDetail("ines", detail("a", 1, "a key: hunter2"))
+        assertNull(NoteCache(dao).noteItems("ines").single().preview)
+        assertFalse("hunter2" in dao.items.single().json)
+
+        val earlier = """{"id":"a","space_id":"porto","preview":"a key: hunter2","captured_at":"x"}"""
+        assertFalse("preview" in withoutPreview(earlier))
+        assertTrue("captured_at" in withoutPreview(earlier))
+        assertEquals("not json", withoutPreview("not json"))
+    }
+
+    @Test
+    fun `a deleted note leaves no transcript behind in the older caches either`() = runTest {
+        val dao = Saved(noCache())
+        NoteCache(dao).forgetNote("ines", "a")
+        assertEquals(listOf("note:a", "transcript:a"), dao.legacy)
+    }
+
+    @Test
     fun `text not yet processed is read from the answer and never stored`() = runTest {
         val answer = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(
             NoteDetail.serializer(),
@@ -314,6 +334,9 @@ class NotesTest {
             this.items += items
         }
         override suspend fun noteItems(accountId: String) = items.filter { it.accountId == accountId }
+        val legacy = mutableListOf<String>()
+        override suspend fun deleteNote(id: String) { legacy += "note:$id" }
+        override suspend fun deleteTranscript(id: String) { legacy += "transcript:$id" }
         override suspend fun deleteNoteItem(accountId: String, id: String) {
             items.removeAll { it.accountId == accountId && it.id == id }
         }

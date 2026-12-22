@@ -114,15 +114,16 @@ suspend fun NotesApi.nextPage(query: NotesQuery, page: NotesPage, limit: Int = N
 }
 
 /**
- * One more page, handed to [publish] (null when it could not be had), and every note it brought
- * confirmed as listed, so a copy waiting on this phone steps back wherever in the list it is.
+ * One more page, handed to [publish] (null when it could not be had), and, if it was shown, every
+ * note it brought confirmed as listed, so a copy waiting on this phone steps back wherever in the list it is.
  */
 suspend fun NotesApi.moreNotes(
     query: NotesQuery,
     page: NotesPage,
     outbox: OutboxDao,
     commands: CommandDao,
-    publish: (NotesPage?) -> Unit,
+    /** False when the page is no longer wanted and was not shown. */
+    publish: (NotesPage?) -> Boolean,
 ) {
     val next = try {
         nextPage(query, page)
@@ -131,9 +132,8 @@ suspend fun NotesApi.moreNotes(
     } catch (error: Exception) {
         null
     }
-    publish(next)
     // After it is on screen: never a moment with the note in neither place.
-    if (next != null) confirmListed(outbox, commands, next.items)
+    if (publish(next) && next != null) confirmListed(outbox, commands, next.items)
 }
 
 /**

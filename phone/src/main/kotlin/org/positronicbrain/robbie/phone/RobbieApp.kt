@@ -166,6 +166,7 @@ class RobbieApp : Application() {
                 OutboxDatabase.MIGRATION_5_6,
                 OutboxDatabase.MIGRATION_6_7,
                 OutboxDatabase.MIGRATION_7_8,
+                OutboxDatabase.MIGRATION_8_9,
             )
             .build()
     }

@@ -73,6 +73,9 @@ class NoteCacheTest {
             this.items += items
         }
         override suspend fun noteItems(accountId: String) = items.filter { it.accountId == accountId }
+        override suspend fun deleteNote(id: String) = Unit
+        override suspend fun deleteTranscript(id: String) = Unit
+        override suspend fun deleteMission(id: String) = Unit
         override suspend fun deleteNoteItem(accountId: String, id: String) {
             items.removeAll { it.accountId == accountId && it.id == id }
         }

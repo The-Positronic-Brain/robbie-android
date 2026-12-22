@@ -135,6 +135,7 @@ class CommandSender(
                     result.status != "rejected" -> {
                         // Before the row reads as sent, so it is never sent and nameless.
                         producedEvidence(result)?.let { dao.setEvidence(command.clientCommandId, it) }
+                        decisionVersionOf(result)?.let { dao.setDecisionVersion(command.clientCommandId, it) }
                         val next = missionStartFollowUp(command, result)?.copy(accountId = command.accountId)
                         if (next != null) {
                             // Written before the create is marked sent, under an id derived from
@@ -184,6 +185,10 @@ class CommandSender(
 
     private fun producedEvidence(result: BatchedCommandResult): String? = (result.result as? JsonObject)?.let {
         ((it["evidenceId"] ?: it["evidence_id"]) as? JsonPrimitive)?.content
+    }
+
+    private fun decisionVersionOf(result: BatchedCommandResult): Int? = (result.result as? JsonObject)?.let {
+        ((it["decisionVersion"] ?: it["decision_version"]) as? JsonPrimitive)?.content?.toIntOrNull()
     }
 
     companion object {

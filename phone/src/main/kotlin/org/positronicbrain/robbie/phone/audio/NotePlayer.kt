@@ -39,6 +39,8 @@ class NotePlayer {
     val state: StateFlow<Playback> = _state.asStateFlow()
 
     private var player: MediaPlayer? = null
+    /** Moves on every release, so a load that finishes late does not bring a player back. */
+    private var generation = 0
 
     /**
      * Fetch and prepare one recording.
@@ -59,6 +61,7 @@ class NotePlayer {
         }
 
         _state.value = Playback(evidenceId = evidenceId, loading = true)
+        val mine = generation
         try {
             val file = withContext(Dispatchers.IO) {
                 val target = File(cacheDir, "playback-$evidenceId")
@@ -74,6 +77,10 @@ class NotePlayer {
                     prepare()
                 }
             }
+            if (mine != generation) {
+                prepared.release()
+                return
+            }
             prepared.setOnCompletionListener {
                 _state.value = _state.value.copy(playing = false, positionMs = 0)
             }
@@ -83,6 +90,7 @@ class NotePlayer {
                 durationMs = prepared.duration.coerceAtLeast(0),
             )
         } catch (error: Exception) {
+            if (mine != generation) return
             _state.value = Playback(
                 evidenceId = evidenceId,
                 error = error.message ?: "That recording could not be played.",
@@ -120,6 +128,7 @@ class NotePlayer {
     }
 
     fun release() {
+        generation++
         runCatching { player?.release() }
         player = null
         _state.value = Playback()

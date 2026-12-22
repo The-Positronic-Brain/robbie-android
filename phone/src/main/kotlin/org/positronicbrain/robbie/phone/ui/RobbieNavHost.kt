@@ -16,13 +16,8 @@ import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.CaptureState
 import org.positronicbrain.robbie.core.noteMissionChoices
 import org.positronicbrain.robbie.core.stillWaiting
-import org.positronicbrain.robbie.core.PendingCommand
-import org.positronicbrain.robbie.core.decidedOpenLoopId
 import org.positronicbrain.robbie.core.inSpaces
 import org.positronicbrain.robbie.core.inView
-import org.positronicbrain.robbie.core.pendingMissionMoves
-import org.positronicbrain.robbie.core.pendingMissions
-import org.positronicbrain.robbie.core.refusedMissions
 import org.positronicbrain.robbie.phone.audio.NotePlayer
 
 /** The written note's snackbar: the undo offer, and short confirmations. */
@@ -97,14 +92,10 @@ fun RobbieNavHost(
     onLoadPlayback: (String) -> Unit,
 ) {
     val playback by player.state.collectAsState()
-    // Open questions already answered on this phone and waiting to send: their controls give way.
-    val queuedLoops = state.queuedCommands
-        .filter { it.state != PendingCommand.STATE_REFUSED && it.state != PendingCommand.STATE_SENT }
-        .mapNotNull { it.decidedOpenLoopId() }
-        .toSet()
-    // Missions created or moved on this phone and not yet confirmed by the brain.
-    val pendingNew = pendingMissions(state.queuedCommands)
-    val pendingMoves = pendingMissionMoves(state.queuedCommands)
+    // Read from the queued payloads off this thread, when the queue changes.
+    val queuedLoops = state.pendingView.answeredLoops
+    val pendingNew = state.pendingView.newMissions
+    val pendingMoves = state.pendingView.missionMoves
 
     val filter = state.viewFilter
     // The graph the lists' filter leaves, for the map screen.
@@ -145,7 +136,7 @@ fun RobbieNavHost(
                 onDiscardStray = model::discardStray,
                 onDescribeRecording = onDescribeRecording,
                 onOpenAllNotes = { navController.navigate(Routes.ALL_NOTES) },
-                suggestionCount = stillWaiting(state.suggestions.orEmpty(), state.queuedCommands)
+                suggestionCount = stillWaiting(state.suggestions.orEmpty(), state.pendingView.noteDecisions)
                     .count { inView(it.spaceId, filter) },
                 onOpenSuggestions = { navController.navigate(Routes.SUGGESTIONS) },
                 onDismissInterrupted = model::acknowledgeInterrupted,
@@ -154,7 +145,7 @@ fun RobbieNavHost(
 
         composable(Routes.SUGGESTIONS) {
             SuggestionsScreen(
-                notes = stillWaiting(state.suggestions.orEmpty(), state.queuedCommands)
+                notes = stillWaiting(state.suggestions.orEmpty(), state.pendingView.noteDecisions)
                     .filter { inView(it.spaceId, filter) },
                 error = state.error,
                 message = state.message,
@@ -196,6 +187,10 @@ fun RobbieNavHost(
                 if (!model.isWritten(evidenceId)) onLoadPlayback(evidenceId)
             }
 
+            val gone = state.goneNote == evidenceId
+            // Nothing of a note that is gone goes on playing.
+            LaunchedEffect(gone) { if (gone) player.release() }
+
             val detail = state.open
             val written = state.written
             // A row still on this phone is asked for by its own id until the server names it.
@@ -205,10 +200,12 @@ fun RobbieNavHost(
                 if (view != null && view.evidenceId == noteId && !view.unsupported) {
                     NoteMissionsSection(
                         spaceId = spaceId,
-                        choices = noteMissionChoices(noteId, spaceId, view.answer, state.missions, state.queuedCommands),
+                        choices = noteMissionChoices(
+                            noteId, spaceId, view.answer, state.missions, state.pendingView.noteDecisions,
+                        ),
                         failed = view.failed,
                         onOpenMission = { navController.navigate(Routes.mission(it)) },
-                        onDecide = { decision, mission -> model.decideNote(decision, spaceId, mission, noteId) },
+                        onDecide = { decision, mission, seen -> model.decideNote(decision, spaceId, mission, noteId, seen) },
                     )
                 }
             }
@@ -252,6 +249,7 @@ fun RobbieNavHost(
                 // Fetching, or nothing cached and no signal. Either way the screen says which
                 // rather than showing a blank that looks broken.
                 LoadingNote(
+                    gone = gone,
                     loading = state.openingNote,
                     error = state.error,
                     onBack = { navController.popBackStack() },
@@ -397,7 +395,7 @@ fun RobbieNavHost(
                 filter = filter,
                 onChooseFilter = model::chooseViewFilter,
                 pending = pendingNew.filter { inView(it.spaceId, filter) },
-                refused = refusedMissions(state.queuedCommands),
+                refused = state.pendingView.refusedMissions,
                 onDismissRefused = { model.dismissCommand(it.command) },
                 moves = pendingMoves,
                 loading = state.loadingMissions,
@@ -452,13 +450,16 @@ fun RobbieNavHost(
                 onDismissProposal = model::dismissProposedAnswer,
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onDismissMessage = model::dismissMessage,
-                queued = state.queuedCommands,
-                entities = state.entities,
+                queued = state.pendingView,
+                gone = state.goneMission == missionId,
+                entities = state.mission?.mission?.spaceId?.let { state.entities?.of(it) },
                 undo = state.undo,
                 onUndo = model::undoNoteDecision,
                 onUndoShown = model::undoShown,
                 onOpenNote = { navController.navigate(Routes.note(it)) },
-                onDecideNote = { decision, spaceId, note -> model.decideNote(decision, spaceId, missionId, note) },
+                onDecideNote = { decision, spaceId, note, seen ->
+                    model.decideNote(decision, spaceId, missionId, note, seen)
+                },
                 onLoadEntities = model::loadEntities,
                 onSetEntities = { spaceId, ids -> model.setMissionEntities(spaceId, missionId, ids) },
                 recording = captureState,

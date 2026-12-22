@@ -22,7 +22,7 @@ import androidx.compose.ui.Modifier
  * is the only thing said.
  */
 @Composable
-fun LoadingNote(loading: Boolean, error: String?, onBack: () -> Unit) {
+fun LoadingNote(loading: Boolean, error: String?, onBack: () -> Unit, gone: Boolean = false) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
@@ -40,6 +40,13 @@ fun LoadingNote(loading: Boolean, error: String?, onBack: () -> Unit) {
             contentAlignment = Alignment.Center,
         ) {
             when {
+                gone -> KindEmptyState(
+                    shape = org.positronicbrain.robbie.core.NodeShape.HEXAGON,
+                    color = graphColors.evidence,
+                    icon = org.positronicbrain.robbie.phone.R.drawable.ic_lucide_file_x,
+                    title = "This note is no longer available",
+                    detail = "It was deleted, or it is in a space you can no longer see.",
+                )
                 loading -> CircularProgressIndicator()
                 else -> KindEmptyState(
                     shape = org.positronicbrain.robbie.core.NodeShape.HEXAGON,

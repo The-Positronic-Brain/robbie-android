@@ -494,7 +494,7 @@ data class PendingMission(
 /** The queued creations still waiting to be sent, oldest first. */
 fun pendingMissions(commands: List<PendingCommand>): List<PendingMission> =
     commands.filter { it.commandType == "mission.create" && it.isWaiting() }
-        .sortedBy { it.issuedAtEpochMs }
+        .sortedWith(IN_QUEUE_ORDER)
         .mapNotNull { command ->
             val p = command.payloadObject() ?: return@mapNotNull null
             PendingMission(
@@ -533,7 +533,7 @@ fun refusedMissions(commands: List<PendingCommand>): List<RefusedMission> =
 fun pendingMissionMoves(commands: List<PendingCommand>): Map<String, String> {
     val moves = linkedMapOf<String, String>()
     commands.filter { it.commandType == "mission.transition" && it.isWaiting() }
-        .sortedBy { it.issuedAtEpochMs }
+        .sortedWith(IN_QUEUE_ORDER)
         .forEach { command ->
             val p = command.payloadObject() ?: return@forEach
             val id = p.string("mission_id") ?: return@forEach

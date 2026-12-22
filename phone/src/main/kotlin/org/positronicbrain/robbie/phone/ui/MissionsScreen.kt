@@ -104,10 +104,9 @@ import org.positronicbrain.robbie.core.CapturePhase
 import org.positronicbrain.robbie.core.CaptureState
 import org.positronicbrain.robbie.core.EntitySummary
 import org.positronicbrain.robbie.core.NoteDecision
-import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.QueuedView
 import org.positronicbrain.robbie.core.isTerminalMissionState
 import org.positronicbrain.robbie.core.missionNotes
-import org.positronicbrain.robbie.core.pendingEntities
 import org.positronicbrain.robbie.phone.R
 
 /*
@@ -621,13 +620,14 @@ fun MissionScreen(
     onOpenReview: () -> Unit,
     onDismissMessage: () -> Unit,
     /** Queued decisions, so what was just tapped shows before the brain answers. */
-    queued: List<PendingCommand>,
+    queued: QueuedView,
+    gone: Boolean,
     entities: List<EntitySummary>?,
     undo: Undo?,
     onUndo: (Undo) -> Unit,
     onUndoShown: (Undo) -> Unit,
     onOpenNote: (String) -> Unit,
-    onDecideNote: (NoteDecision, spaceId: String, evidenceId: String) -> Unit,
+    onDecideNote: (NoteDecision, spaceId: String, evidenceId: String, seen: Int?) -> Unit,
     onLoadEntities: (spaceId: String) -> Unit,
     onSetEntities: (spaceId: String, List<String>) -> Unit,
     recording: CaptureState,
@@ -644,8 +644,8 @@ fun MissionScreen(
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var confirming by remember { mutableStateOf<MissionAction?>(null) }
     val shown = snapshot?.takeIf { it.mission.id == missionId }
-    val notes = remember(shown, queued) { shown?.let { missionNotes(it, queued) } }
-    val queuedAbout = remember(queued, missionId) { pendingEntities(queued, missionId) }
+    val notes = remember(shown, queued) { shown?.let { missionNotes(it, queued.noteDecisions) } }
+    val queuedAbout = queued.entities[missionId]
     val mayWrite = shown != null && canWriteIn(shown.mission.spaceId)
 
     Scaffold(
@@ -665,7 +665,13 @@ fun MissionScreen(
                 }
                 if (shown == null) {
                     item(key = "state") {
-                        if (loading) {
+                        if (gone) {
+                            KindEmptyState(
+                                NodeShape.DIAMOND, graphColors.mission, R.drawable.ic_lucide_flag,
+                                title = "This mission is no longer available",
+                                detail = "It was deleted, or it is in a space you can no longer see.",
+                            )
+                        } else if (loading) {
                             Column(
                                 Modifier.fillMaxWidth().padding(48.dp).semantics { contentDescription = "Loading the mission" },
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -733,7 +739,7 @@ fun MissionScreen(
                         queuedEntities = queuedAbout,
                         entities = entities,
                         onOpenNote = onOpenNote,
-                        onDecide = { decision, note -> onDecideNote(decision, m.spaceId, note) },
+                        onDecide = { decision, note, seen -> onDecideNote(decision, m.spaceId, note, seen) },
                         onEditEntities = {
                             onLoadEntities(m.spaceId)
                             editingAbout = true

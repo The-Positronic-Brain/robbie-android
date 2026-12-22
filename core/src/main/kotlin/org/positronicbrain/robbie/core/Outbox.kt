@@ -149,7 +149,7 @@ interface OutboxDao {
         CachedNotification::class,
         CachedNoteItem::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = false,
 )
 abstract class OutboxDatabase : RoomDatabase() {
@@ -310,6 +310,32 @@ abstract class OutboxDatabase : RoomDatabase() {
                     "UPDATE `cached_note_items` SET `openedAtEpochMs` = `capturedAtEpochMs` " +
                         "WHERE `detail` IS NOT NULL",
                 )
+            }
+        }
+
+        /**
+         * A queue order that does not depend on the clock, the version a note's decision got, and
+         * no more previews made on the phone.
+         */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `queueOrder` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `decisionVersion` INTEGER")
+                db.execSQL(
+                    "UPDATE `pending_commands` SET `queueOrder` = (SELECT COUNT(*) FROM `pending_commands` AS p " +
+                        "WHERE p.`issuedAtEpochMs` < `pending_commands`.`issuedAtEpochMs` OR " +
+                        "(p.`issuedAtEpochMs` = `pending_commands`.`issuedAtEpochMs` AND " +
+                        "p.rowid <= `pending_commands`.rowid))",
+                )
+                val previews = mutableListOf<Array<Any>>()
+                db.query("SELECT `accountId`, `id`, `json` FROM `cached_note_items` WHERE `detail` IS NOT NULL").use {
+                    while (it.moveToNext()) {
+                        previews += arrayOf<Any>(withoutPreview(it.getString(2)), it.getString(0), it.getString(1))
+                    }
+                }
+                previews.forEach {
+                    db.execSQL("UPDATE `cached_note_items` SET `json` = ? WHERE `accountId` = ? AND `id` = ?", it)
+                }
             }
         }
     }

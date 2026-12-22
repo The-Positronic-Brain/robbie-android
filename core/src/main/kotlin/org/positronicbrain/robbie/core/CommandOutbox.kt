@@ -6,6 +6,7 @@ import androidx.room.Entity
 import androidx.room.Insert
 import androidx.room.PrimaryKey
 import androidx.room.Query
+import androidx.room.Transaction
 import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
@@ -63,6 +64,10 @@ data class PendingCommand(
     @ColumnInfo(defaultValue = "0") val listed: Boolean = false,
     /** The evidence the server made of it. */
     val evidenceId: String? = null,
+    /** Where it stands in the queue; given on insert, because two can share a millisecond. */
+    @ColumnInfo(defaultValue = "0") val queueOrder: Long = 0,
+    /** For a note's link or unlink: the server's `decision_version` once it was applied. */
+    val decisionVersion: Int? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -100,13 +105,30 @@ data class PendingCommand(
 @Dao
 interface CommandDao {
     @Insert
-    suspend fun insert(command: PendingCommand)
+    suspend fun insertRow(command: PendingCommand)
+
+    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
+    suspend fun insertRowIfAbsent(command: PendingCommand)
+
+    @Query("SELECT COALESCE(MAX(queueOrder), 0) FROM pending_commands")
+    suspend fun lastQueueOrder(): Long
+
+    /** Puts [command] at the end of the queue. */
+    @Transaction
+    suspend fun insert(command: PendingCommand) {
+        insertRow(command.copy(queueOrder = lastQueueOrder() + 1))
+    }
 
     /** For commands whose id is derived from another's, so writing one twice is harmless. */
-    @Insert(onConflict = androidx.room.OnConflictStrategy.IGNORE)
-    suspend fun insertIfAbsent(command: PendingCommand)
+    @Transaction
+    suspend fun insertIfAbsent(command: PendingCommand) {
+        insertRowIfAbsent(command.copy(queueOrder = lastQueueOrder() + 1))
+    }
 
-    @Query("SELECT * FROM pending_commands ORDER BY issuedAtEpochMs ASC")
+    @Query("UPDATE pending_commands SET decisionVersion = :version WHERE clientCommandId = :id")
+    suspend fun setDecisionVersion(id: String, version: Int)
+
+    @Query("SELECT * FROM pending_commands ORDER BY queueOrder ASC, issuedAtEpochMs ASC")
     fun watchAll(): Flow<List<PendingCommand>>
 
     /**
@@ -117,7 +139,7 @@ interface CommandDao {
      */
     @Query(
         "SELECT * FROM pending_commands WHERE state = 'pending' " +
-            "ORDER BY issuedAtEpochMs ASC LIMIT :limit",
+            "ORDER BY queueOrder ASC, issuedAtEpochMs ASC LIMIT :limit",
     )
     suspend fun pending(limit: Int): List<PendingCommand>
 
@@ -160,6 +182,9 @@ interface CommandDao {
     @Query("DELETE FROM pending_commands WHERE clientCommandId = :id")
     suspend fun delete(id: String)
 }
+
+/** The order commands were queued in; the time only separates rows that never were. */
+val IN_QUEUE_ORDER: Comparator<PendingCommand> = compareBy({ it.queueOrder }, { it.issuedAtEpochMs })
 
 /**
  * The payloads this app can queue, built here rather than in the screen that triggers them.

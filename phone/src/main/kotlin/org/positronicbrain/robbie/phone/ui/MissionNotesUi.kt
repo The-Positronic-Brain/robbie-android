@@ -253,7 +253,7 @@ fun LazyListScope.missionNoteSections(
     queuedEntities: List<String>?,
     entities: List<EntitySummary>?,
     onOpenNote: (String) -> Unit,
-    onDecide: (NoteDecision, evidenceId: String) -> Unit,
+    onDecide: (NoteDecision, evidenceId: String, seen: Int?) -> Unit,
     onEditEntities: () -> Unit,
 ) {
     val spaceId = snapshot.mission.spaceId
@@ -270,7 +270,7 @@ fun LazyListScope.missionNoteSections(
             note,
             writable = canWriteIn(spaceId),
             onOpen = { onOpenNote(note.evidenceId) },
-            onRemove = { onDecide(NoteDecision.UNLINK_NOTE, note.evidenceId) },
+            onRemove = { onDecide(NoteDecision.UNLINK_NOTE, note.evidenceId, note.decisionVersion) },
         )
     }
     if (notes.suggested.isNotEmpty()) {
@@ -282,8 +282,8 @@ fun LazyListScope.missionNoteSections(
                 addLabel = "Add",
                 writable = canWriteIn(spaceId),
                 onOpen = { onOpenNote(note.evidenceId) },
-                onAdd = { onDecide(NoteDecision.LINK_NOTE, note.evidenceId) },
-                onDismiss = { onDecide(NoteDecision.DISMISS_NOTE, note.evidenceId) },
+                onAdd = { onDecide(NoteDecision.LINK_NOTE, note.evidenceId, note.decisionVersion) },
+                onDismiss = { onDecide(NoteDecision.DISMISS_NOTE, note.evidenceId, note.decisionVersion) },
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
             )
         }
@@ -372,7 +372,7 @@ fun NoteMissionsSection(
     /** Suggestions and confirmed links could not be read. */
     failed: Boolean,
     onOpenMission: (String) -> Unit,
-    onDecide: (NoteDecision, missionId: String) -> Unit,
+    onDecide: (NoteDecision, missionId: String, seen: Int?) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val writable = canWriteIn(spaceId)
@@ -406,7 +406,7 @@ fun NoteMissionsSection(
                 }
                 if (writable && !row.waiting) {
                     TextButton(
-                        onClick = { onDecide(NoteDecision.UNLINK_NOTE, row.missionId) },
+                        onClick = { onDecide(NoteDecision.UNLINK_NOTE, row.missionId, row.decisionVersion) },
                         modifier = Modifier.heightIn(min = 48.dp)
                             .semantics { contentDescription = "Remove from ${row.title}" },
                     ) { Text("Remove") }
@@ -420,8 +420,8 @@ fun NoteMissionsSection(
                 addLabel = "Add",
                 writable = writable,
                 onOpen = { onOpenMission(suggestion.missionId) },
-                onAdd = { onDecide(NoteDecision.LINK_NOTE, suggestion.missionId) },
-                onDismiss = { onDecide(NoteDecision.DISMISS_NOTE, suggestion.missionId) },
+                onAdd = { onDecide(NoteDecision.LINK_NOTE, suggestion.missionId, suggestion.decisionVersion) },
+                onDismiss = { onDecide(NoteDecision.DISMISS_NOTE, suggestion.missionId, suggestion.decisionVersion) },
             )
         }
         if (writable) {
@@ -436,7 +436,11 @@ fun NoteMissionsSection(
         AddToMissionDialog(
             choices.addable,
             onDismiss = { adding = false },
-            onPick = { adding = false; onDecide(NoteDecision.LINK_NOTE, it) },
+            // A version only if the server offered this very mission; otherwise none is known.
+            onPick = { id ->
+                adding = false
+                onDecide(NoteDecision.LINK_NOTE, id, choices.addableVersions[id])
+            },
         )
     }
 }
@@ -512,7 +516,7 @@ fun SuggestionsScreen(
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onOpenNote: (String) -> Unit,
-    onDecide: (NoteDecision, spaceId: String, missionId: String, evidenceId: String) -> Unit,
+    onDecide: (NoteDecision, spaceId: String, missionId: String, evidenceId: String, seen: Int?) -> Unit,
     onUndo: (Undo) -> Unit,
     onUndoShown: (Undo) -> Unit,
     onDismissMessage: () -> Unit,
@@ -560,8 +564,18 @@ fun SuggestionsScreen(
                             addLabel = "Add",
                             writable = canWriteIn(note.spaceId),
                             onOpen = null,
-                            onAdd = { onDecide(NoteDecision.LINK_NOTE, note.spaceId, mission.missionId, note.evidenceId) },
-                            onDismiss = { onDecide(NoteDecision.DISMISS_NOTE, note.spaceId, mission.missionId, note.evidenceId) },
+                            onAdd = {
+                                onDecide(
+                                    NoteDecision.LINK_NOTE, note.spaceId, mission.missionId, note.evidenceId,
+                                    mission.decisionVersion,
+                                )
+                            },
+                            onDismiss = {
+                                onDecide(
+                                    NoteDecision.DISMISS_NOTE, note.spaceId, mission.missionId, note.evidenceId,
+                                    mission.decisionVersion,
+                                )
+                            },
                         )
                     }
                 }

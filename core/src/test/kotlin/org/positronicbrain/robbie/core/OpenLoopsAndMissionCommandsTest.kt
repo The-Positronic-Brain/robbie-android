@@ -289,6 +289,10 @@ class OpenLoopsAndMissionCommandsTest {
     // --- Fakes -------------------------------------------------------------------------------
 
     private class FakeDao(vararg initial: PendingCommand) : CommandDao {
+        override suspend fun insertRow(command: PendingCommand) = error("insert is overridden")
+        override suspend fun insertRowIfAbsent(command: PendingCommand) = error("insert is overridden")
+        override suspend fun lastQueueOrder() = error("insert is overridden")
+        override suspend fun setDecisionVersion(id: String, version: Int) = Unit
         val rows = initial.toMutableList()
         override suspend fun insert(command: PendingCommand) { rows += command }
         override suspend fun insertIfAbsent(command: PendingCommand) {

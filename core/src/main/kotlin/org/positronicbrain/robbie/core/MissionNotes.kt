@@ -1,5 +1,9 @@
 package org.positronicbrain.robbie.core
 
+import java.time.Instant
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
@@ -45,6 +49,8 @@ data class LinkedNote(
     val kind: String = NOTE_KIND_TEXT,
     @SerialName("created_at") val createdAt: String,
     val claims: List<LinkedNoteClaim> = emptyList(),
+    /** Which decision this is, to name in the next one. Null from a server that does not say. */
+    @SerialName("decision_version") val decisionVersion: Int? = null,
 )
 
 @Serializable
@@ -54,6 +60,7 @@ data class SuggestedNote(
     val kind: String = NOTE_KIND_TEXT,
     @SerialName("created_at") val createdAt: String,
     val reason: SuggestionReason,
+    @SerialName("decision_version") val decisionVersion: Int? = null,
 )
 
 @Serializable
@@ -75,6 +82,7 @@ data class NoteMission(
     @SerialName("mission_id") val missionId: String,
     val title: String,
     val state: String = MissionStates.ACTIVE,
+    @SerialName("decision_version") val decisionVersion: Int? = null,
 )
 
 @Serializable
@@ -83,6 +91,14 @@ data class SuggestedMission(
     val title: String,
     val state: String = MissionStates.ACTIVE,
     val reason: SuggestionReason,
+    @SerialName("decision_version") val decisionVersion: Int? = null,
+)
+
+/** A mission this note was taken out of, or refused for. */
+@Serializable
+data class DismissedMission(
+    @SerialName("mission_id") val missionId: String,
+    @SerialName("decision_version") val decisionVersion: Int? = null,
 )
 
 /** `GET /v1/evidence/{id}/missions`. */
@@ -91,6 +107,7 @@ data class NoteMissions(
     @SerialName("evidence_id") val evidenceId: String,
     val confirmed: List<NoteMission> = emptyList(),
     val suggested: List<SuggestedMission> = emptyList(),
+    val dismissed: List<DismissedMission> = emptyList(),
 )
 
 /** A note waiting for a yes or a no. */
@@ -115,16 +132,21 @@ interface MissionSuggestionsApi {
     suspend fun missionSuggestions(spaceIds: List<String>, cursor: String? = null): MissionSuggestionList
 }
 
+/** The most spaces one request for suggestions may name. */
+const val MAX_SUGGESTION_SPACES = 10
+
 /**
- * Every note waiting for a decision, following the cursor past empty pages. Null when the server
- * is too old to suggest anything.
+ * Every note waiting for a decision, ten spaces at a time, each batch following its own cursor
+ * past empty pages. Newest first. Null when the server is too old to suggest anything.
  */
 suspend fun MissionSuggestionsApi.waitingNotes(spaceIds: List<String>): List<WaitingNote>? {
-    if (spaceIds.isEmpty()) return emptyList()
     return try {
-        collectAllPages { cursor ->
-            missionSuggestions(spaceIds, cursor).let { it.items to it.nextCursor }
+        spaceIds.distinct().chunked(MAX_SUGGESTION_SPACES).flatMap { batch ->
+            collectAllPages { cursor ->
+                missionSuggestions(batch, cursor).let { it.items to it.nextCursor }
+            }
         }.distinctBy { it.evidenceId }
+            .sortedByDescending { runCatching { Instant.parse(it.createdAt) }.getOrDefault(Instant.EPOCH) }
     } catch (error: BrainError) {
         if (error.status != 404) throw error
         null
@@ -147,7 +169,8 @@ fun reasonText(reason: SuggestionReason): String {
 }
 
 // --- Commands, queued ----------------------------------------------------------------------
-// Each states an outcome, so none carries an expected_version.
+// Each states an outcome, so none carries an expected_version. A note's decision names instead
+// the decision it was taken on, so that an old answer cannot undo a newer one.
 
 private const val LINK = "mission.link_note"
 private const val UNLINK = "mission.unlink_note"
@@ -161,14 +184,54 @@ fun missionNoteCommand(
     spaceId: String,
     missionId: String,
     evidenceId: String,
+    /** Left out when the server never said. */
+    expectedDecisionVersion: Int? = null,
 ): PendingCommand = PendingCommand.of(
     spaceId = spaceId,
     commandType = decision.commandType,
     payload = buildJsonObject {
         put("mission_id", missionId)
         put("evidence_id", evidenceId)
+        expectedDecisionVersion?.let { put("expected_decision_version", it) }
     },
 )
+
+/**
+ * The version a new decision about [link] should name, given what the person [seen] and what this
+ * phone has already queued: one more than an unsent decision named, or what the server answered
+ * to a sent one, unless the screen has since shown something newer.
+ */
+fun expectedDecisionVersion(commands: List<PendingCommand>, link: NoteLink, seen: Int?): Int? {
+    val last = commands.sortedWith(IN_QUEUE_ORDER).lastOrNull { command ->
+        command.state != PendingCommand.STATE_REFUSED &&
+            NoteDecision.entries.any { it.commandType == command.commandType } &&
+            command.payloadJson()?.let {
+                it.text("mission_id") == link.missionId && it.text("evidence_id") == link.evidenceId
+            } == true
+    } ?: return seen
+    if (last.state == PendingCommand.STATE_PENDING) {
+        return last.payloadJson()?.text("expected_decision_version")?.toIntOrNull()?.plus(1)
+    }
+    val answered = last.decisionVersion ?: return seen
+    return maxOf(answered, seen ?: answered)
+}
+
+/** Queues a decision behind whatever this account already queued about the same pair. */
+suspend fun queueNoteDecision(
+    dao: CommandDao,
+    decision: NoteDecision,
+    spaceId: String,
+    link: NoteLink,
+    seen: Int?,
+    accountId: String?,
+): PendingCommand {
+    val mine = dao.all().filter { it.accountId == accountId }
+    val command = missionNoteCommand(
+        decision, spaceId, link.missionId, link.evidenceId, expectedDecisionVersion(mine, link, seen),
+    ).copy(accountId = accountId)
+    dao.insert(command)
+    return command
+}
 
 fun missionEntitiesCommand(spaceId: String, missionId: String, entityIds: List<String>): PendingCommand =
     PendingCommand.of(
@@ -180,9 +243,11 @@ fun missionEntitiesCommand(spaceId: String, missionId: String, entityIds: List<S
         },
     )
 
+private fun PendingCommand.payloadJson(): JsonObject? =
+    runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+
 private fun PendingCommand.waitingPayload(): JsonObject? =
-    if (state != PendingCommand.STATE_PENDING) null
-    else runCatching { Json.parseToJsonElement(payload) as? JsonObject }.getOrNull()
+    if (state != PendingCommand.STATE_PENDING) null else payloadJson()
 
 private fun JsonObject.text(name: String): String? = (this[name] as? JsonPrimitive)?.content
 
@@ -191,7 +256,7 @@ data class NoteLink(val missionId: String, val evidenceId: String)
 /** What this phone has decided and not yet sent; the latest decision on a pair wins. */
 fun pendingNoteDecisions(commands: List<PendingCommand>): Map<NoteLink, NoteDecision> {
     val decided = linkedMapOf<NoteLink, NoteDecision>()
-    commands.sortedBy { it.issuedAtEpochMs }.forEach { command ->
+    commands.sortedWith(IN_QUEUE_ORDER).forEach { command ->
         val decision = NoteDecision.entries.firstOrNull { it.commandType == command.commandType }
             ?: return@forEach
         val payload = command.waitingPayload() ?: return@forEach
@@ -202,13 +267,61 @@ fun pendingNoteDecisions(commands: List<PendingCommand>): Map<NoteLink, NoteDeci
     return decided
 }
 
-/** The entity set queued for [missionId], or null when none is waiting. */
-fun pendingEntities(commands: List<PendingCommand>, missionId: String): List<String>? = commands
+/** Mission id to the entity set queued for it. */
+fun pendingEntities(commands: List<PendingCommand>): Map<String, List<String>> = commands
     .filter { it.commandType == SET_ENTITIES }
-    .sortedBy { it.issuedAtEpochMs }
-    .mapNotNull { it.waitingPayload() }
-    .lastOrNull { it.text("mission_id") == missionId }
-    ?.let { payload -> (payload["entity_ids"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.content } }
+    .sortedWith(IN_QUEUE_ORDER)
+    .mapNotNull { command ->
+        val payload = command.waitingPayload() ?: return@mapNotNull null
+        val mission = payload.text("mission_id") ?: return@mapNotNull null
+        val ids = payload["entity_ids"] as? JsonArray ?: return@mapNotNull null
+        mission to ids.mapNotNull { (it as? JsonPrimitive)?.content }
+    }.toMap()
+
+/** Everything the screens read out of the queued payloads, parsed once per change of the queue. */
+data class QueuedView(
+    val answeredLoops: Set<String> = emptySet(),
+    val newMissions: List<PendingMission> = emptyList(),
+    val refusedMissions: List<RefusedMission> = emptyList(),
+    val missionMoves: Map<String, String> = emptyMap(),
+    val noteDecisions: Map<NoteLink, NoteDecision> = emptyMap(),
+    val entities: Map<String, List<String>> = emptyMap(),
+)
+
+fun queuedView(commands: List<PendingCommand>) = QueuedView(
+    answeredLoops = commands
+        .filter { it.state != PendingCommand.STATE_REFUSED && it.state != PendingCommand.STATE_SENT }
+        .mapNotNull { it.decidedOpenLoopId() }
+        .toSet(),
+    newMissions = pendingMissions(commands),
+    refusedMissions = refusedMissions(commands),
+    missionMoves = pendingMissionMoves(commands),
+    noteDecisions = pendingNoteDecisions(commands),
+    entities = pendingEntities(commands),
+)
+
+suspend fun queuedViewOffMain(
+    commands: List<PendingCommand>,
+    context: CoroutineContext = Dispatchers.Default,
+): QueuedView = withContext(context) { queuedView(commands) }
+
+/** The entities of one space, so that another's are never offered. */
+data class EntityChoices(val spaceId: String, val items: List<EntitySummary>) {
+    fun of(space: String): List<EntitySummary>? = items.takeIf { space == spaceId }
+}
+
+/** For answers that may arrive out of order: only the last question's is taken. */
+class LatestRequest<K> {
+    private var issued = 0L
+    private var asked: K? = null
+
+    fun begin(key: K): Long {
+        asked = key
+        return ++issued
+    }
+
+    fun isCurrent(ticket: Long, key: K): Boolean = ticket == issued && key == asked
+}
 
 /** A linked note as a mission screen lists it; [waiting] means the server has not heard yet. */
 data class MissionNoteRow(
@@ -218,14 +331,15 @@ data class MissionNoteRow(
     val createdAt: String?,
     val claims: List<LinkedNoteClaim> = emptyList(),
     val waiting: Boolean = false,
+    val decisionVersion: Int? = null,
 )
 
 data class MissionNotes(val linked: List<MissionNoteRow>, val suggested: List<SuggestedNote>)
 
 /** A mission's notes with what is still queued here already applied. Null on an older server. */
-fun missionNotes(snapshot: MissionSnapshot, commands: List<PendingCommand>): MissionNotes? {
+fun missionNotes(snapshot: MissionSnapshot, decisions: Map<NoteLink, NoteDecision>): MissionNotes? {
     val linked = snapshot.linkedNotes ?: return null
-    val mine = pendingNoteDecisions(commands).filterKeys { it.missionId == snapshot.mission.id }
+    val mine = decisions.filterKeys { it.missionId == snapshot.mission.id }
         .mapKeys { it.key.evidenceId }
     val known = linked.map { it.evidenceId }.toSet()
     val added = mine.filter { it.value == NoteDecision.LINK_NOTE && it.key !in known }.keys.map { id ->
@@ -233,20 +347,32 @@ fun missionNotes(snapshot: MissionSnapshot, commands: List<PendingCommand>): Mis
         MissionNoteRow(id, from?.title, from?.kind ?: NOTE_KIND_TEXT, from?.createdAt, waiting = true)
     }
     val rows = linked.filter { mine[it.evidenceId] != NoteDecision.UNLINK_NOTE }
-        .map { MissionNoteRow(it.evidenceId, it.title, it.kind, it.createdAt, it.claims) }
+        .map {
+            MissionNoteRow(
+                it.evidenceId, it.title, it.kind, it.createdAt, it.claims,
+                decisionVersion = it.decisionVersion,
+            )
+        }
     return MissionNotes(
         added + rows,
         snapshot.suggestedNotes.filter { it.evidenceId !in mine && it.evidenceId !in known },
     )
 }
 
-data class NoteMissionRow(val missionId: String, val title: String, val waiting: Boolean = false)
+data class NoteMissionRow(
+    val missionId: String,
+    val title: String,
+    val waiting: Boolean = false,
+    val decisionVersion: Int? = null,
+)
 
 data class NoteMissionChoices(
     val linked: List<NoteMissionRow>,
     val suggested: List<SuggestedMission>,
     /** What "Add to a mission" offers: open missions of the note's own space, not linked yet. */
     val addable: List<MissionListItem>,
+    /** The `decision_version` the server gave for an addable mission, by mission id. */
+    val addableVersions: Map<String, Int> = emptyMap(),
 )
 
 fun noteMissionChoices(
@@ -254,9 +380,9 @@ fun noteMissionChoices(
     spaceId: String,
     answer: NoteMissions?,
     missions: List<MissionListItem>,
-    commands: List<PendingCommand>,
+    decisions: Map<NoteLink, NoteDecision>,
 ): NoteMissionChoices {
-    val mine = pendingNoteDecisions(commands).filterKeys { it.evidenceId == evidenceId }
+    val mine = decisions.filterKeys { it.evidenceId == evidenceId }
         .mapKeys { it.key.missionId }
     val confirmed = answer?.confirmed.orEmpty()
     val known = confirmed.map { it.missionId }.toSet()
@@ -266,18 +392,21 @@ fun noteMissionChoices(
         NoteMissionRow(id, title ?: "A mission", waiting = true)
     }
     val linked = added + confirmed.filter { mine[it.missionId] != NoteDecision.UNLINK_NOTE }
-        .map { NoteMissionRow(it.missionId, it.title) }
+        .map { NoteMissionRow(it.missionId, it.title, decisionVersion = it.decisionVersion) }
     val taken = linked.map { it.missionId }.toSet()
     return NoteMissionChoices(
         linked,
         answer?.suggested.orEmpty().filter { it.missionId !in mine && it.missionId !in taken },
         missions.filter { it.spaceId == spaceId && it.id !in taken && !isTerminalMissionState(it.state) },
+        (
+            answer?.suggested.orEmpty().map { it.missionId to it.decisionVersion } +
+                answer?.dismissed.orEmpty().map { it.missionId to it.decisionVersion }
+            ).mapNotNull { (id, version) -> version?.let { id to it } }.toMap(),
     )
 }
 
 /** [waiting] without what has already been decided here. */
-fun stillWaiting(waiting: List<WaitingNote>, commands: List<PendingCommand>): List<WaitingNote> {
-    val decided = pendingNoteDecisions(commands)
+fun stillWaiting(waiting: List<WaitingNote>, decided: Map<NoteLink, NoteDecision>): List<WaitingNote> {
     return waiting.mapNotNull { note ->
         // A note linked to one of its suggestions is no longer waiting at all.
         if (note.missions.any { decided[NoteLink(it.missionId, note.evidenceId)] == NoteDecision.LINK_NOTE }) {

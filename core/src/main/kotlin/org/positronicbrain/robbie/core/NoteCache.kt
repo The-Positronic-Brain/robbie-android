@@ -9,6 +9,7 @@ import java.time.Instant
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 
 /**
  * What this phone remembers between connections (spec §17.1).
@@ -104,6 +105,15 @@ interface CacheDao {
 
     @Query("SELECT * FROM cached_note_items WHERE accountId = :accountId ORDER BY capturedAtEpochMs DESC")
     suspend fun noteItems(accountId: String): List<CachedNoteItem>
+
+    @Query("DELETE FROM cached_notes WHERE id = :id")
+    suspend fun deleteNote(id: String)
+
+    @Query("DELETE FROM cached_transcripts WHERE evidenceId = :id")
+    suspend fun deleteTranscript(id: String)
+
+    @Query("DELETE FROM cached_missions WHERE id = :id")
+    suspend fun deleteMission(id: String)
 
     @Query("DELETE FROM cached_note_items WHERE accountId = :accountId AND id = :id")
     suspend fun deleteNoteItem(accountId: String, id: String)
@@ -303,8 +313,11 @@ class NoteCache(
     /** The server says this note is gone (or out of reach): nothing of it stays here. */
     suspend fun forgetNote(account: String, id: String) {
         dao.deleteNoteItem(account, id)
-        dao.pruneTranscripts()
+        dao.deleteNote(id)
+        dao.deleteTranscript(id)
     }
+
+    suspend fun forgetMission(id: String) = dao.deleteMission(id)
 
     /**
      * Ask about the read notes that no first page covers ([listed]), and forget the ones the
@@ -346,8 +359,8 @@ class NoteCache(
                 NoteListItem(
                     id = detail.id, spaceId = detail.spaceId, kind = detail.kind, title = detail.title,
                     titleIsAuto = detail.titleIsAuto, capturedAt = detail.capturedAt,
+                    // No preview: only the server makes one, from redacted text.
                     ingestState = detail.ingestState, claims = detail.claims,
-                    preview = detail.segments.firstOrNull()?.content?.take(160),
                 ),
             ),
         )
@@ -576,6 +589,16 @@ fun applyCorrection(
         }
     }
 }
+
+/**
+ * A stored list row without its preview. An earlier build made some from the note's own text,
+ * which is not redacted, and they cannot be told from the server's: all go, and the next refresh
+ * brings the server's back.
+ */
+fun withoutPreview(json: String): String = runCatching {
+    val row = Json.parseToJsonElement(json) as JsonObject
+    Json.encodeToString(JsonObject.serializer(), JsonObject(row - "preview"))
+}.getOrDefault(json)
 
 /** Epoch millis, or 0 for a timestamp this build cannot read — which sorts it last, not first. */
 private fun epochMillisOf(iso: String): Long =
