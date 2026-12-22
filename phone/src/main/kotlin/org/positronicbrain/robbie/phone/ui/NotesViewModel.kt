@@ -1,5 +1,12 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.moveProblem
+import org.positronicbrain.robbie.core.movedTo
+import org.positronicbrain.robbie.core.after
+import org.positronicbrain.robbie.core.heldWords
+import org.positronicbrain.robbie.core.heldForMission
+import org.positronicbrain.robbie.core.MissionMoved
+import org.positronicbrain.robbie.core.CapturePhase
 import org.positronicbrain.robbie.core.RenameResult
 import org.positronicbrain.robbie.core.renameProblem
 import org.positronicbrain.robbie.core.noteName
@@ -254,6 +261,10 @@ data class NotesState(
     val undo: Undo? = null,
     /** What deleting the open note would do, once the server has said; by evidence id. */
     val deletable: Pair<String, DeletionPreview>? = null,
+    /** The open mission, when this person may move it. */
+    val movableMission: String? = null,
+    /** The move being confirmed. */
+    val moving: MissionMoving? = null,
     /** The name being edited. */
     val renaming: Renaming? = null,
     /** Whether the server can rename. Null until it has been asked. */
@@ -2038,6 +2049,126 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 loadMissions(keepError)
             },
         )
+    }
+
+    // --- Moving a mission to another organization -----------------------------------------------
+
+    /** An older server has no such route, and then nothing is offered. */
+    fun loadMovable(missionId: String) {
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            val can = runCatching { client.missionMove(missionId).canMove }.getOrDefault(false)
+            if (started == pairing) _state.value = _state.value.copy(movableMission = missionId.takeIf { can })
+        }
+    }
+
+    fun askMoveMission(missionId: String, sourceId: String) {
+        _state.value = _state.value.copy(moving = MissionMoving(missionId, sourceId))
+    }
+
+    fun cancelMoveMission() {
+        if (_state.value.moving?.busy != true) _state.value = _state.value.copy(moving = null)
+    }
+
+    fun chooseMoveTarget(spaceId: String) {
+        val asked = _state.value.moving ?: return
+        val started = pairing
+        val chosen = asked.copy(targetId = spaceId, preview = null, error = null)
+        _state.value = _state.value.copy(moving = chosen)
+        viewModelScope.launch {
+            val answer = try {
+                val client = app.client()
+                if (client == null) {
+                    chosen.copy(error = "Connect to move this mission.")
+                } else {
+                    chosen.copy(preview = client.missionMove(asked.missionId, spaceId))
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                chosen.copy(error = moveProblem(error))
+            }
+            // Only if that choice is still the one on screen.
+            if (started == pairing && _state.value.moving == chosen) _state.value = _state.value.copy(moving = answer)
+        }
+    }
+
+    fun confirmMoveMission() {
+        val asked = _state.value.moving ?: return
+        val target = _state.value.spaces.firstOrNull { it.id == asked.targetId } ?: return
+        if (asked.busy || asked.preview?.canMove != true) return
+        val started = pairing
+        _state.value = _state.value.copy(moving = asked.copy(busy = true, error = null))
+        fun failed(words: String) {
+            if (started == pairing) _state.value = _state.value.copy(moving = asked.copy(error = words))
+        }
+        val snapshot = _state.value.mission?.takeIf { it.mission.id == asked.missionId }
+        val loops = snapshot?.openLoops.orEmpty().map { it.id }.toSet() +
+            _state.value.openQuestions.orEmpty().filter { it.missionId == asked.missionId }.map { it.loop.id }
+        viewModelScope.launch {
+            try {
+                val recording = app.capture.state.value
+                if (recording.phase != CapturePhase.IDLE && recording.missionId == asked.missionId) {
+                    return@launch failed("Stop the recording for this mission first.")
+                }
+                suspend fun held() = heldForMission(
+                    asked.missionId, loops, commands.all(), dao.all(), app.accounts.current,
+                )
+                // What waits goes first, to the organization it was meant for.
+                if (held() > 0) {
+                    app.commands.drain()
+                    app.uploader.drain()
+                    held().takeIf { it > 0 }?.let { return@launch failed(heldWords(it)) }
+                }
+                val client = app.client() ?: return@launch failed("Connect to move this mission.")
+                val moved = client.moveMission(asked.missionId, target.id, snapshot?.version)
+                if (started != pairing) return@launch
+                movedMission(asked.missionId, moved, target)
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failed(moveProblem(error))
+                // What is shown may be what made it fail.
+                openMission(asked.missionId, keepError = true)
+            }
+        }
+    }
+
+    /** Show the truth at once, then read it again: what stayed behind has left the mission. */
+    private suspend fun movedMission(missionId: String, moved: MissionMoved, target: Space) {
+        val state = _state.value
+        fun MissionListItem.there() = if (id == missionId) movedTo(moved.spaceId) else this
+        _state.value = state.copy(
+            moving = null,
+            message = "Moved to ${target.label}.",
+            missions = state.missions.map { it.there() },
+            allMissions = state.allMissions?.map { it.there() },
+            mission = state.mission?.let { if (it.mission.id == missionId) it.after(moved) else it },
+            openQuestions = state.openQuestions?.map {
+                if (it.missionId == missionId) it.copy(spaceId = moved.spaceId) else it
+            },
+            suggestions = null,
+            entities = null,
+            graph = null,
+            graphLayout = emptyMap(),
+            notifications = emptyList(),
+            unreadCount = 0,
+            undo = null,
+        )
+        // Any of them may quote what did not travel.
+        app.cache.forgetNotifications()
+        app.notifier.cancelAll()
+        openMission(missionId)
+        loadMissions()
+        loadInbox()
+        loadSuggestions()
+        loadOpenQuestions()
+        loadReview(keepError = true)
+        loadKnown()
+        if (state.graph != null) loadGraph()
+        refresh()
+        if (_state.value.allNotes.opened) reloadNotes()
     }
 
     // --- Notes in missions (ADR 0027) -------------------------------------------------------

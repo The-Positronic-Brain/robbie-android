@@ -185,6 +185,26 @@ class BrainClient(
         DeletionPreview.serializer(),
     )
 
+    suspend fun missionMove(missionId: String, to: String? = null): MissionMovePreview = decode(
+        send { h ->
+            val query = to?.let { mapOf("to" to it) }.orEmpty()
+            Request.Builder().url(url("v1", "missions", missionId, "move", query = query)).headers(h).get().build()
+        },
+        MissionMovePreview.serializer(),
+    )
+
+    suspend fun moveMission(missionId: String, toSpaceId: String, expectedVersion: Int?): MissionMoved = decode(
+        send { h ->
+            val body = buildJsonObject {
+                put("to_space_id", toSpaceId)
+                put("expected_version", expectedVersion)
+            }.toString()
+            Request.Builder().url(url("v1", "missions", missionId, "move")).headers(h)
+                .post(body.toRequestBody("application/json".toMediaType())).build()
+        },
+        MissionMoved.serializer(),
+    )
+
     suspend fun renameNote(evidenceId: String, title: String?): RenameResult = decode(
         send { h ->
             val body = buildJsonObject { put("title", title) }.toString()

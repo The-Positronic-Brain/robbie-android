@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.moveTargets
 import org.positronicbrain.robbie.core.writable
 import android.widget.Toast
 import androidx.compose.material3.SnackbarHostState
@@ -115,6 +116,16 @@ fun RobbieNavHost(
     }
 
     CompositionLocalProvider(LocalSpaces provides state.spaces) {
+    state.moving?.let { asked ->
+        MoveMissionDialog(
+            asked,
+            targets = moveTargets(state.spaces, asked.sourceId),
+            source = state.spaces.firstOrNull { it.id == asked.sourceId },
+            onChoose = model::chooseMoveTarget,
+            onMove = model::confirmMoveMission,
+            onCancel = model::cancelMoveMission,
+        )
+    }
     state.renaming?.let { RenameDialog(it, model::rename, model::cancelRename) }
     state.deletion?.let { DeleteNoteDialog(it, model::confirmDeletion, model::cancelDeletion) }
     NavHost(navController = navController, startDestination = Routes.NOTES) {
@@ -487,7 +498,12 @@ fun RobbieNavHost(
         ) { entry ->
             val missionId = entry.arguments?.getString("missionId").orEmpty()
             LaunchedEffect(missionId) { model.openMission(missionId) }
+            val spaceId = state.mission?.mission?.takeIf { it.id == missionId }?.spaceId
+            LaunchedEffect(missionId, spaceId) { if (spaceId != null) model.loadMovable(missionId) }
             MissionScreen(
+                onMoveOrganization = spaceId
+                    ?.takeIf { state.movableMission == missionId && moveTargets(state.spaces, it).isNotEmpty() }
+                    ?.let { source -> { model.askMoveMission(missionId, source) } },
                 savedRecording = state.savedRecording,
                 onNameRecording = { model.askRenameUnsent(it, NOTE_KIND_AUDIO) },
                 onSavedShown = model::savedRecordingShown,

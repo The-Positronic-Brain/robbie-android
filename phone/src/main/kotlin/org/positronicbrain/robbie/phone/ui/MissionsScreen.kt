@@ -652,6 +652,8 @@ fun MissionScreen(
     savedRecording: String?,
     onNameRecording: (String) -> Unit,
     onSavedShown: () -> Unit,
+    /** Null where this person may not move the mission, or there is nowhere to move it. */
+    onMoveOrganization: (() -> Unit)?,
 ) {
     val snackbar = remember { SnackbarHostState() }
     RecordingSavedMessage(savedRecording, snackbar, onNameRecording, onSavedShown)
@@ -685,8 +687,8 @@ fun MissionScreen(
                         if (gone) {
                             KindEmptyState(
                                 NodeShape.DIAMOND, graphColors.mission, R.drawable.ic_lucide_flag,
-                                title = "This mission is no longer available",
-                                detail = "It was deleted, or it is in an organization you can no longer see.",
+                                title = "This mission is no longer here",
+                                detail = "It was moved or deleted, or it is in an organization you can no longer see.",
                             )
                         } else if (loading) {
                             Column(
@@ -721,7 +723,7 @@ fun MissionScreen(
                     }
                 }
                 item(key = "actions") {
-                    MissionActions(m.state, queuedMove != null) { action ->
+                    MissionActions(m.state, queuedMove != null, onMoveOrganization) { action ->
                         if (action.needsReason || action.closes) confirming = action else onMove(action.toState, null)
                     }
                 }
@@ -866,6 +868,7 @@ private fun MissionHero(snapshot: MissionSnapshot) {
     val m = snapshot.mission
     val g = graphColors
     Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        SpaceTag(m.spaceId)
         Row(verticalAlignment = Alignment.CenterVertically) {
             MissionGlyph(m.state, Modifier.size(64.dp))
             Spacer(Modifier.width(12.dp))
@@ -916,7 +919,12 @@ private fun MissionHero(snapshot: MissionSnapshot) {
 }
 
 @Composable
-private fun MissionActions(state: String, saving: Boolean, onAction: (MissionAction) -> Unit) {
+private fun MissionActions(
+    state: String,
+    saving: Boolean,
+    onMoveOrganization: (() -> Unit)?,
+    onAction: (MissionAction) -> Unit,
+) {
     val actions = missionActions(state)
     val (fill, onFill) = missionActionColors()
     FlowRow(
@@ -943,6 +951,12 @@ private fun MissionActions(state: String, saving: Boolean, onAction: (MissionAct
                         color = if (action.toState == MissionStates.ABANDONED) graphColors.danger else MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            }
+        }
+        onMoveOrganization?.let {
+            // A queued change of state goes first: the move names the version seen.
+            TextButton(onClick = it, enabled = !saving, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text("Move to another organization")
             }
         }
     }

@@ -597,7 +597,7 @@ fun refusalReason(commandType: String, problem: ProblemDetails?, versionSent: Bo
             409 -> return "The mission changed somewhere else in the meantime. Showing the latest; try again."
             403 -> return "The brain did not accept this phone as a person for that." +
                 (detail?.let { " $it" } ?: "")
-            404 -> return "That mission is gone, or in an organization this phone cannot see."
+            404 -> return "This mission is no longer here."
         }
     }
     return detail ?: "The server refused this."
