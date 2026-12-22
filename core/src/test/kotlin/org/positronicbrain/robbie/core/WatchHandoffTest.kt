@@ -122,6 +122,20 @@ class WatchHandoffTest {
         assertTrue(inbox.waiting().isEmpty())
     }
 
+    @Test
+    fun `a deleted watch note offered again is not queued again`() = runTest {
+        setUp()
+        val header = arrive("handoff-aaaa-0007")
+        val h = handoff("space-1")
+        h.adopt()
+        Uploader(dao) { null }.delete(header.id)
+
+        assertTrue(h.isKnown(header.id))
+        arrive("handoff-aaaa-0007")
+        assertEquals(0, h.adopt())
+        assertTrue(dao.rows.isEmpty())
+    }
+
     private fun runBlockingKnown(h: WatchHandoff, id: String) =
         kotlinx.coroutines.runBlocking { h.isKnown(id) }
 
@@ -142,6 +156,7 @@ class WatchHandoffTest {
         override suspend fun markProgress(id: String, sent: Long) = Unit
         override suspend fun markSent(id: String, evidenceId: String) = Unit
         override suspend fun markFailure(id: String, state: String, error: String) = Unit
+        override suspend fun retry(id: String) = Unit
         override suspend fun all(): List<OutboxNote> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit

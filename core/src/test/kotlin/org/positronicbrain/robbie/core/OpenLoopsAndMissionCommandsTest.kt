@@ -305,6 +305,7 @@ class OpenLoopsAndMissionCommandsTest {
         override suspend fun markSent(id: String) = update(id) { it.copy(state = PendingCommand.STATE_SENT) }
         override suspend fun markRefused(id: String, reason: String) =
             update(id) { it.copy(state = PendingCommand.STATE_REFUSED, refusedReason = reason) }
+        override suspend fun markSubmitted(id: String) = Unit
         override suspend fun markDeferred(id: String, error: String) = update(id) { it.copy(lastError = error) }
         override suspend fun refusedReason(id: String): String? = rows.firstOrNull { it.clientCommandId == id }?.refusedReason
         override suspend fun all(): List<PendingCommand> = rows.toList()

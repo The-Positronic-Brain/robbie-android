@@ -1,6 +1,8 @@
 package org.positronicbrain.robbie.phone.ui
 
+import android.widget.Toast
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -13,6 +15,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import org.positronicbrain.robbie.core.OutboxNote
+import org.positronicbrain.robbie.core.NOTE_KIND_AUDIO
+import org.positronicbrain.robbie.core.NOTE_KIND_TEXT
 import org.positronicbrain.robbie.core.CaptureState
 import org.positronicbrain.robbie.core.noteMissionChoices
 import org.positronicbrain.robbie.core.stillWaiting
@@ -97,7 +101,20 @@ fun RobbieNavHost(
     val pendingMoves = state.pendingView.missionMoves
 
     val filter = state.viewFilter
+    val context = LocalContext.current
+    LaunchedEffect(state.deleted) {
+        if (state.deleted.isEmpty()) return@LaunchedEffect
+        val open = navController.currentBackStackEntry
+        if (open?.destination?.route == Routes.NOTE && open.arguments?.getString("evidenceId") in state.deleted) {
+            player.release()
+            navController.popBackStack()
+        }
+        Toast.makeText(context, "Note deleted", Toast.LENGTH_SHORT).show()
+        model.deletionShown()
+    }
+
     CompositionLocalProvider(LocalSpaces provides state.spaces) {
+    state.deletion?.let { DeleteNoteDialog(it, model::confirmDeletion, model::cancelDeletion) }
     NavHost(navController = navController, startDestination = Routes.NOTES) {
         composable(Routes.NOTES) {
             NotesScreen(
@@ -109,6 +126,8 @@ fun RobbieNavHost(
                 onRefresh = { model.refresh(userInitiated = true) },
                 onOpen = { navController.navigate(Routes.note(it)) },
                 onDiscard = { note: OutboxNote -> model.discard(note) },
+                onSendAgain = model::sendAgain,
+                onDeleteUnsent = model::askDeleteUnsent,
                 onOpenInbox = { navController.navigate(Routes.INBOX) },
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onOpenKnown = { navController.navigate(Routes.KNOWN) },
@@ -206,7 +225,17 @@ fun RobbieNavHost(
                     )
                 }
             }
-            if (written != null && (written.id == evidenceId || state.local.any { it.rowId == evidenceId && it.item.id == written.id })) {
+            val mine = written != null &&
+                (written.id == evidenceId || state.local.any { it.rowId == evidenceId && it.item.id == written.id })
+            val unsent = state.local.firstOrNull { !it.sent && it.rowId == evidenceId }
+            val shownId = when {
+                unsent != null -> null
+                mine -> written?.id
+                else -> detail?.id?.takeIf { it == evidenceId }
+            }
+            LaunchedEffect(shownId) { shownId?.let(model::loadDeletion) }
+            val mayDelete = shownId != null && state.deletable?.first == shownId && state.deletable.second.canDelete
+            if (written != null && mine) {
                 WrittenNoteScreen(
                     note = written,
                     claims = state.writtenClaims,
@@ -218,6 +247,11 @@ fun RobbieNavHost(
                     snackbar = noteSnackbar(state, model),
                     missions = { noteMissions(written.id, written.spaceId) },
                     onCheckProcessed = { model.checkProcessed(written.id) },
+                    onDelete = when {
+                        unsent != null -> ({ model.askDeleteUnsent(unsent.rowId, NOTE_KIND_TEXT, written.spaceId) })
+                        mayDelete -> ({ model.askDelete(written.id, NOTE_KIND_TEXT, written.spaceId, evidenceId) })
+                        else -> null
+                    },
                 )
             } else if (detail != null && detail.id == evidenceId) {
                 TranscriptScreen(
@@ -242,6 +276,11 @@ fun RobbieNavHost(
                     onUndo = model::undoNoteDecision,
                     onUndoShown = model::undoShown,
                     noteMissions = { noteMissions(detail.id, detail.spaceId) },
+                    onDelete = if (mayDelete) {
+                        { model.askDelete(detail.id, NOTE_KIND_AUDIO, detail.spaceId, evidenceId) }
+                    } else {
+                        null
+                    },
                 )
             } else {
                 // Fetching, or nothing cached and no signal. Either way the screen says which

@@ -5,6 +5,8 @@ import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.OffsetDateTime
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Draining the outbox (spec §17.2, §17.3).
@@ -29,6 +31,46 @@ class Uploader(
 
     data class Result(val sent: Int, val refused: Int, val deferred: Int)
 
+    /** Held around each chunk, so a deletion never runs while bytes are on the way. */
+    private val gate = Mutex()
+
+    /**
+     * Delete a recording not known to be on the server. Once this returns [Removal.Erased] no
+     * drain will send it: every chunk is preceded by a look for its row.
+     */
+    suspend fun delete(id: String): Removal = gate.withLock {
+        val note = dao.all().firstOrNull { it.id == id } ?: return Removal.Erased
+        note.evidenceId?.takeIf { note.state == OutboxNote.STATE_SENT }?.let { return Removal.Sent(it) }
+        // The last chunk left and its answer was not seen: only the server knows.
+        val uploadId = note.uploadId
+        if (uploadId != null && note.state != OutboxNote.STATE_REFUSED && note.sentBytes >= note.byteSize) {
+            val client = clientFor() ?: return Removal.Unsure
+            val session = try {
+                client.uploadStatus(uploadId)
+            } catch (error: BrainError) {
+                if (error.status != 404) return Removal.Unsure
+                null
+            } catch (error: Exception) {
+                return Removal.Unsure
+            }
+            if (session != null) {
+                if (session.status == "completed") {
+                    val evidenceId = session.evidenceId ?: return Removal.Unsure
+                    finish(note, session)
+                    return Removal.Sent(evidenceId)
+                }
+                // Every byte is there and the note is still being made.
+                if (session.status == "open" && !session.isPast() && session.receivedBytes >= note.byteSize) {
+                    return Removal.Unsure
+                }
+            }
+        }
+        eraseRecording(note, dao)
+        Removal.Erased
+    }
+
+    private suspend fun erased(id: String) = dao.count(id) == 0
+
     suspend fun drain(): Result {
         val client = clientFor() ?: return Result(0, 0, 0)
         var sent = 0
@@ -37,11 +79,14 @@ class Uploader(
 
         val account = accountFor()
         for (note in dao.pending().filter { it.accountId == account && it.spaceId.isNotEmpty() }) {
+            // Deleted since the queue was read.
+            if (erased(note.id)) continue
             when (send(client, note)) {
                 Outcome.SENT -> sent += 1
                 Outcome.REFUSED -> refused += 1
                 // This note's own trouble: it waits for the next run, the others go now.
                 Outcome.SKIPPED -> deferred += 1
+                Outcome.GONE -> Unit
                 // Stop at the first network failure. The next note would fail the same way, and
                 // WorkManager will bring the whole queue back when the network returns.
                 Outcome.DEFERRED -> { deferred += 1; return Result(sent, refused, deferred) }
@@ -50,7 +95,7 @@ class Uploader(
         return Result(sent, refused, deferred)
     }
 
-    private enum class Outcome { SENT, REFUSED, DEFERRED, SKIPPED }
+    private enum class Outcome { SENT, REFUSED, DEFERRED, SKIPPED, GONE }
 
     private suspend fun send(client: UploadApi, note: OutboxNote): Outcome {
         val file = File(note.filePath)
@@ -90,7 +135,7 @@ class Uploader(
                 return Outcome.SENT
             }
             try {
-                val latest = sendBytes(client, note, file, session)
+                val latest = sendBytes(client, note, file, session) ?: return Outcome.GONE
                 if (latest.evidenceId == null) {
                     dao.markFailure(note.id, OutboxNote.STATE_PENDING, "The upload finished without producing a note.")
                     return Outcome.DEFERRED
@@ -114,7 +159,7 @@ class Uploader(
     }
 
     /** Send what the server is missing, from where it says it got. */
-    private suspend fun sendBytes(client: UploadApi, note: OutboxNote, file: File, session: UploadSession): UploadSession {
+    private suspend fun sendBytes(client: UploadApi, note: OutboxNote, file: File, session: UploadSession): UploadSession? {
         var offset = session.receivedBytes
         val chunkSize = session.maxChunkBytes.coerceAtMost(CHUNK_BYTES)
         val buffer = ByteArray(chunkSize)
@@ -124,7 +169,12 @@ class Uploader(
                 handle.seek(offset)
                 val read = handle.read(buffer, 0, chunkSize)
                 if (read <= 0) break
-                latest = client.uploadChunk(session.uploadId, offset, buffer, read)
+                latest = gate.withLock {
+                    if (erased(note.id)) return null
+                    // Said before the last chunk goes: from here the note may exist on the server.
+                    if (offset + read >= note.byteSize) dao.markProgress(note.id, note.byteSize)
+                    client.uploadChunk(session.uploadId, offset, buffer, read)
+                }
                 offset += read
                 dao.markProgress(note.id, offset)
             }

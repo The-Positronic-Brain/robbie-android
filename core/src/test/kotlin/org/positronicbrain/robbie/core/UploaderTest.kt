@@ -3,6 +3,8 @@ package org.positronicbrain.robbie.core
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
@@ -240,6 +242,105 @@ class UploaderTest {
         assertTrue(server.chunkedInto.isEmpty())
     }
 
+    @Test
+    fun `a recording deleted before it was sent never is`() = runTest {
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 40_000)
+        val uploader = Uploader(dao) { server }
+
+        assertEquals(Removal.Erased, uploader.delete("n1"))
+        uploader.drain()
+
+        assertTrue(dao.rows.isEmpty())
+        assertTrue(!recording.exists())
+        assertEquals(0, server.sessionsOpened)
+        assertTrue("the watch may offer it again", erasedMarker(folder.root, "n1").exists())
+    }
+
+    @Test
+    fun `deleting between two chunks stops the upload`() = runTest {
+        recording.writeBytes(ByteArray(600_000))
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 600_000)
+        val uploader = Uploader(dao) { server }
+        val answered = CompletableDeferred<Unit>()
+        server.chunkHold = answered
+
+        val drain = async { uploader.drain() }
+        testScheduler.runCurrent()
+        val removal = async { uploader.delete("n1") }
+        testScheduler.runCurrent()
+        assertTrue("the chunk on its way is waited for", !removal.isCompleted)
+        answered.complete(Unit)
+
+        assertEquals(Removal.Erased, removal.await())
+        drain.await()
+        assertEquals("only the chunk that had already left", 1, server.chunkedInto.size)
+    }
+
+    @Test
+    fun `deleting while the last chunk is on its way finds it sent`() = runTest {
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 40_000)
+        val uploader = Uploader(dao) { server }
+        val answered = CompletableDeferred<Unit>()
+        server.chunkHold = answered
+
+        val drain = async { uploader.drain() }
+        testScheduler.runCurrent()
+        val removal = async { uploader.delete("n1") }
+        testScheduler.runCurrent()
+        answered.complete(Unit)
+
+        assertEquals(Removal.Sent("ev-1"), removal.await())
+        drain.await()
+    }
+
+    /** The last chunk left and nothing came back. */
+    private fun unanswered() = note(uploadId = "up-1").copy(state = OutboxNote.STATE_SENDING, sentBytes = 40_000)
+
+    @Test
+    fun `an unanswered last chunk is asked about before anything is erased`() = runTest {
+        dao.rows += unanswered()
+        val server = FakeServer(declaredBytes = 40_000, existing = "up-1", received = 40_000)
+        server.existingStatus = "completed"
+
+        assertEquals(Removal.Sent("ev-1"), Uploader(dao) { server }.delete("n1"))
+    }
+
+    @Test
+    fun `an unanswered last chunk that cannot be asked about stays`() = runTest {
+        dao.rows += unanswered()
+        val server = FakeServer(declaredBytes = 40_000, failWith = BrainError(ProblemDetails(status = 503)))
+
+        assertEquals(Removal.Unsure, Uploader(dao) { server }.delete("n1"))
+        assertEquals(Removal.Unsure, Uploader(dao) { null }.delete("n1"))
+        assertEquals(1, dao.rows.size)
+        assertTrue(recording.exists())
+    }
+
+    @Test
+    fun `an unanswered last chunk that never arrived is erased`() = runTest {
+        dao.rows += unanswered()
+        val server = FakeServer(declaredBytes = 40_000, existing = "up-1", received = 10_000)
+
+        assertEquals(Removal.Erased, Uploader(dao) { server }.delete("n1"))
+        assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test
+    fun `send again takes a refused recording through a fresh session`() = runTest {
+        dao.rows += note(uploadId = "up-1").copy(state = OutboxNote.STATE_REFUSED, sentBytes = 20_000, lastError = "no")
+        val server = FakeServer(declaredBytes = 40_000, existing = "up-1", received = 20_000)
+
+        dao.retry("n1")
+        val result = Uploader(dao) { server }.drain()
+
+        assertEquals(1, result.sent)
+        assertEquals(1, server.sessionsOpened)
+        assertEquals(0L, server.firstOffset)
+    }
+
     private fun server() = FakeServer(declaredBytes = 40_000)
 
     // -- fakes ---------------------------------------------------------------
@@ -258,6 +359,8 @@ class UploaderTest {
         /** How many chunks to refuse as the server does for a session that has expired. */
         var chunkRefusals = 0
         val chunkedInto = mutableListOf<String>()
+        /** Keeps the next chunk unanswered until completed. */
+        var chunkHold: CompletableDeferred<Unit>? = null
 
         private fun session(id: String, status: String = "open") = UploadSession(
             uploadId = id,
@@ -302,6 +405,7 @@ class UploaderTest {
                 )
             }
             chunkedInto += uploadId
+            chunkHold?.let { chunkHold = null; it.await() }
             if (firstOffset == null) firstOffset = offset
             received = offset + length
             return session(uploadId, if (received >= declaredBytes) "completed" else "open")
@@ -329,6 +433,10 @@ class UploaderTest {
             update(id) { it.copy(state = OutboxNote.STATE_SENT, evidenceId = evidenceId, sentBytes = it.byteSize) }
         override suspend fun markFailure(id: String, state: String, error: String) =
             update(id) { it.copy(state = state, attempts = it.attempts + 1, lastError = error) }
+        override suspend fun retry(id: String) = update(id) {
+            if (it.state != OutboxNote.STATE_REFUSED) it
+            else it.copy(state = OutboxNote.STATE_PENDING, uploadId = null, sentBytes = 0, attempts = 0, lastError = null)
+        }
         override suspend fun all(): List<OutboxNote> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit

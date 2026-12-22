@@ -119,6 +119,13 @@ interface OutboxDao {
     )
     suspend fun markFailure(id: String, state: String, error: String)
 
+    /** "Send again": from the beginning, in a session of its own. */
+    @Query(
+        "UPDATE outbox_notes SET state = 'pending', uploadId = NULL, sentBytes = 0, attempts = 0, " +
+            "lastError = NULL WHERE id = :id AND state = 'refused'",
+    )
+    suspend fun retry(id: String)
+
     @Query("SELECT * FROM outbox_notes")
     suspend fun all(): List<OutboxNote>
 

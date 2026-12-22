@@ -267,7 +267,11 @@ class NotesTest {
         assertEquals(setOf("new", "first"), cache.noteItems("ines").map { it.id }.toSet())
 
         cache.putNoteDetail("ines", detail("gone", 1))
-        cache.putNoteItems("ines", "porto", listOf(note("new", 9)))
+        assertEquals(
+            "absence from a complete page is reported, so the audio can go too",
+            setOf("first", "gone"),
+            cache.putNoteItems("ines", "porto", listOf(note("new", 9))).toSet(),
+        )
         assertEquals("a complete page is all there is", listOf("new"), cache.noteItems("ines").map { it.id })
     }
 
@@ -281,9 +285,10 @@ class NotesTest {
         assertEquals(NoteCache.OPENED_LIMIT + 1, dao.items.size)
         assertTrue("the least recently read goes first", dao.items.none { it.id == "n0" })
 
-        cache.forgetDeleted("ines", setOf("new")) {
+        val gone = cache.forgetDeleted("ines", setOf("new")) {
             if (it == "n10") throw BrainError(ProblemDetails(title = "gone", status = 404))
         }
+        assertEquals(listOf("n10"), gone)
         assertTrue(dao.items.none { it.id == "n10" })
         assertEquals(NoteCache.OPENED_LIMIT, dao.items.size)
         cache.forgetDeleted("ines", setOf("new")) { throw java.io.IOException("offline") }

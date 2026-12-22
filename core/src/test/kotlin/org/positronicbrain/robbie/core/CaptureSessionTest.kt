@@ -224,6 +224,7 @@ class CaptureSessionTest {
         override suspend fun markProgress(id: String, sent: Long) = Unit
         override suspend fun markSent(id: String, evidenceId: String) = Unit
         override suspend fun markFailure(id: String, state: String, error: String) = Unit
+        override suspend fun retry(id: String) = Unit
         override suspend fun all(): List<OutboxNote> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit

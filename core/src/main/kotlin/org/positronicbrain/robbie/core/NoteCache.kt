@@ -258,6 +258,7 @@ class NoteCache(
      * past that page are kept, [OPENED_LIMIT] of them. One that should have been in the page and
      * is not was deleted: [complete] says the page is everything the space has. Without
      * [authoritative] (an older server, which lists voice notes only) absence proves nothing.
+     * Returns the saved notes that should have been in the page and were not.
      */
     suspend fun putNoteItems(
         account: String,
@@ -265,8 +266,8 @@ class NoteCache(
         items: List<NoteListItem>,
         complete: Boolean = true,
         authoritative: Boolean = true,
-    ) {
-        if (!storable(spaceId)) return
+    ): List<String> {
+        if (!storable(spaceId)) return emptyList()
         val saved = dao.noteItems(account).filter { it.spaceId == spaceId }
         val before = saved.associateBy { it.id }
         val fresh = items.filter { it.spaceId == spaceId }.map { note ->
@@ -290,6 +291,10 @@ class NoteCache(
         dao.deleteNoteItems(account, spaceId)
         dao.putNoteItems(fresh + kept)
         dao.pruneTranscripts()
+        if (!authoritative) return emptyList()
+        return saved
+            .filter { it.id !in listed && (complete || (oldest != null && it.capturedAtEpochMs > oldest)) }
+            .map { it.id }
     }
 
     /** Remember that [note] was read, so it and its text stay readable without a connection. */
@@ -317,26 +322,32 @@ class NoteCache(
         dao.deleteTranscript(id)
     }
 
+    suspend fun forgetNotifications() = dao.clearNotifications()
+
     suspend fun forgetMission(id: String) = dao.deleteMission(id)
 
     /**
      * Ask about the read notes that no first page covers ([listed]), and forget the ones the
      * server no longer has. Stops at the first answer that is neither yes nor "not found".
+     * Returns those forgotten.
      */
-    suspend fun forgetDeleted(account: String, listed: Set<String>, check: suspend (String) -> Unit) {
+    suspend fun forgetDeleted(account: String, listed: Set<String>, check: suspend (String) -> Unit): List<String> {
+        val gone = mutableListOf<String>()
         val outside = savedRows(account).filter { it.openedAtEpochMs != null && it.id !in listed }
         for (row in outside) {
             try {
                 check(row.id)
             } catch (error: BrainError) {
-                if (error.status != 404) return
+                if (error.status != 404) return gone
                 forgetNote(account, row.id)
+                gone += row.id
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
-                return
+                return gone
             }
         }
+        return gone
     }
 
     private suspend fun savedRows(account: String): List<CachedNoteItem> =

@@ -95,6 +95,8 @@ fun TranscriptScreen(
     onUndoShown: (Undo) -> Unit,
     /** The note's missions; nothing where they cannot be offered. */
     noteMissions: @Composable () -> Unit,
+    /** Null where the note cannot be deleted. */
+    onDelete: (() -> Unit)? = null,
 ) {
     var editing by remember(detail.id) { mutableStateOf(false) }
     var citing by remember(detail.id) { mutableStateOf<TranscriptSegment?>(null) }
@@ -230,7 +232,10 @@ fun TranscriptScreen(
                                 "saved and can be played now."
                     },
                 )
-                Column(Modifier.padding(horizontal = 16.dp)) { noteMissions() }
+                Column(Modifier.padding(horizontal = 16.dp)) {
+                    noteMissions()
+                    onDelete?.let { DeleteNoteButton(it) }
+                }
                 return@Column
             }
 
@@ -300,6 +305,7 @@ fun TranscriptScreen(
                         )
                     }
                 }
+                if (!editing) onDelete?.let { item(key = "delete") { DeleteNoteButton(it) } }
             }
         }
     }

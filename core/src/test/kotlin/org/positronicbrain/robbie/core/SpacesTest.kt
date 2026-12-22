@@ -632,6 +632,7 @@ class SpacesTest {
         override suspend fun markSent(id: String, evidenceId: String) = Unit
         override suspend fun markFailure(id: String, state: String, error: String) =
             change(id) { it.copy(state = state, lastError = error) }
+        override suspend fun retry(id: String) = Unit
         override suspend fun all() = rows.values.toList()
         override suspend fun claim(id: String, accountId: String) = change(id) { it.copy(accountId = accountId) }
         override suspend fun setSpace(id: String, spaceId: String) = change(id) { it.copy(spaceId = spaceId) }
@@ -660,6 +661,7 @@ class SpacesTest {
         override suspend fun markSent(id: String) = change(id) { it.copy(state = PendingCommand.STATE_SENT) }
         override suspend fun markRefused(id: String, reason: String) =
             change(id) { it.copy(state = PendingCommand.STATE_REFUSED, refusedReason = reason) }
+        override suspend fun markSubmitted(id: String) = Unit
         override suspend fun markDeferred(id: String, error: String) = Unit
         override suspend fun refusedReason(id: String) = rows.first { it.clientCommandId == id }.refusedReason
         override suspend fun all() = rows.toList()

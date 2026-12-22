@@ -195,6 +195,14 @@ client; this screen lists voice notes only.
 A decision the brain refused stays on the main screen with the server's reason until you dismiss
 it, so a refusal is never silent and never permanent clutter.
 
+## Deleting a note
+
+"Delete note" sits at the end of an open note, and shows only when the server says this person may
+delete it. It is online only and never queued. What is still waiting to be sent is erased on the
+phone; if its last part had already left and no answer came back, the server is asked first. When
+the server says a note is gone, its cached text, audio, inbox lines and queued changes go too.
+Server backups keep a deleted note until they expire.
+
 ## Reviewing claims
 
 The check-mark on the main screen opens the review queue: the claims waiting on you. It is the

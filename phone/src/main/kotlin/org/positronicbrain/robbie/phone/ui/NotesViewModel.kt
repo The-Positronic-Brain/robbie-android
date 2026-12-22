@@ -42,6 +42,11 @@ import org.positronicbrain.robbie.core.layoutBySpace
 import org.positronicbrain.robbie.core.SearchHit
 import org.positronicbrain.robbie.core.CommandDao
 import org.positronicbrain.robbie.core.DeviceSummary
+import org.positronicbrain.robbie.core.DeletionPreview
+import org.positronicbrain.robbie.core.Removal
+import org.positronicbrain.robbie.core.deleteNote
+import org.positronicbrain.robbie.core.deletionProblem
+import org.positronicbrain.robbie.core.eraseFromPhone
 import org.positronicbrain.robbie.core.BrainError
 import org.positronicbrain.robbie.core.MissionListItem
 import org.positronicbrain.robbie.core.MissionSnapshot
@@ -242,6 +247,25 @@ data class NotesState(
     val goneMission: String? = null,
     /** The last link or unlink, offered for taking back. */
     val undo: Undo? = null,
+    /** What deleting the open note would do, once the server has said; by evidence id. */
+    val deletable: Pair<String, DeletionPreview>? = null,
+    /** The deletion being confirmed. */
+    val deletion: PendingDeletion? = null,
+    /** The ids a note just deleted was shown under: its screen closes and says so. */
+    val deleted: Set<String> = emptySet(),
+)
+
+data class PendingDeletion(
+    /** The evidence id, or this phone's row id while [preview] is null. */
+    val id: String,
+    val kind: String,
+    val spaceId: String,
+    /** Null for something that has not been sent. */
+    val preview: DeletionPreview?,
+    /** Every id its screen may be open under. */
+    val shownAs: Set<String> = setOf(id),
+    val busy: Boolean = false,
+    val error: String? = null,
 )
 
 /** [unsupported] hides the whole section; [failed] is "could not be read just now". */
@@ -547,10 +571,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     private suspend fun showHomeNotes(client: BrainClient, started: Long, scope: Scope, home: HomeNotes) {
         val account = app.accounts.current
+        val missing = mutableListOf<String>()
         if (account != null) {
             home.pages.forEach { (space, page) ->
                 app.cacheIfCurrent(started, scope.version) {
-                    app.cache.putNoteItems(
+                    missing += app.cache.putNoteItems(
                         account, space, page.items,
                         complete = page.nextCursor == null,
                         authoritative = page.source == NotesSource.SERVER,
@@ -571,7 +596,20 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             verifyOpened.due(SystemClock.elapsedRealtime())
         ) {
             val listed = home.items.map { it.id }.toSet()
-            viewModelScope.launch { app.cache.forgetDeleted(account, listed) { client.note(it) } }
+            viewModelScope.launch {
+                app.cache.forgetDeleted(account, listed) { client.note(it) }.forEach { leftThePhone(it, account) }
+            }
+        }
+        // Gone from the list: ask before taking its audio and anything queued about it.
+        if (missing.isNotEmpty()) {
+            viewModelScope.launch {
+                for (id in missing) {
+                    val answer = runCatching { client.note(id) }.exceptionOrNull()
+                    if (answer is BrainError && answer.status == 404 && current(started, scope)) {
+                        leftThePhone(id, account)
+                    }
+                }
+            }
         }
     }
 
@@ -725,17 +763,53 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 openingNote = false,
             )
         }
+        leftThePhone(id, account)
+    }
+
+    /** Off the screens, the database and the cache directory. The server no longer has it. */
+    private suspend fun leftThePhone(id: String, account: String?) {
         val state = _state.value
+        val spaceId = (state.notes + state.allNotes.page.items).firstOrNull { it.id == id }?.spaceId
+        // A refresh already under way was asked before this and must not put it back.
+        homeLatest.publish(homeLatest.begin()) {}
+        val graph = state.graph?.let { graph ->
+            graph.copy(
+                nodes = graph.nodes.filterNot { it.id == id },
+                edges = graph.edges.filterNot { it.source == id || it.target == id },
+            )
+        }
         _state.value = state.copy(
             notes = state.notes.filterNot { it.id == id },
+            noteTotals = if (spaceId == null || state.notes.none { it.id == id }) {
+                state.noteTotals
+            } else {
+                state.noteTotals + (spaceId to ((state.noteTotals[spaceId] ?: 1) - 1))
+            },
             allNotes = state.allNotes.copy(
-                page = state.allNotes.page.copy(items = state.allNotes.page.items.filterNot { it.id == id }),
+                page = state.allNotes.page.copy(
+                    items = state.allNotes.page.items.filterNot { it.id == id },
+                    total = state.allNotes.page.total - state.allNotes.page.items.count { it.id == id },
+                ),
             ),
             suggestions = state.suggestions?.filterNot { it.evidenceId == id },
+            searchHits = state.searchHits.filterNot { it.evidenceId == id },
+            graph = graph,
+            graphLayout = state.graphLayout - id,
+            mission = state.mission?.let { snapshot ->
+                snapshot.copy(
+                    linkedNotes = snapshot.linkedNotes?.filterNot { it.evidenceId == id },
+                    suggestedNotes = snapshot.suggestedNotes.filterNot { it.evidenceId == id },
+                )
+            },
+            notifications = emptyList(),
+            unreadCount = 0,
+            deletable = state.deletable?.takeIf { it.first != id },
         )
         File(app.cacheDir, "playback-$id").delete()
-        confirmListed(dao, commands, listOfNotNull(state.local.firstOrNull { it.item.id == id }?.item))
-        account?.let { app.cache.forgetNote(it, id) }
+        // Any of them may quote the note.
+        app.notifier.cancelAll()
+        eraseFromPhone(id, dao, commands, app.cache, account)
+        loadInbox()
     }
 
     /** Ask again about the open written note while the server is still processing it. */
@@ -2164,9 +2238,117 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             .resolve("${UUID.randomUUID()}.ogg")
 
     fun discard(note: OutboxNote) {
+        viewModelScope.launch { app.uploader.delete(note.id) }
+    }
+
+    fun sendAgain(id: String) {
+        val started = pairing
         viewModelScope.launch {
-            runCatching { File(note.filePath).delete() }
-            dao.delete(note.id)
+            dao.retry(id)
+            UploadWorker.enqueue(app)
+            sendWhatIsWaiting(started)
         }
+    }
+
+    // --- Deleting a note -----------------------------------------------------------------------
+
+    /** Whether the open note may be deleted. Not knowing, or an older server, offers nothing. */
+    fun loadDeletion(evidenceId: String) {
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            val preview = runCatching { client.deletionPreview(evidenceId) }.getOrNull()
+            if (started == pairing && preview != null) {
+                _state.value = _state.value.copy(deletable = evidenceId to preview)
+            }
+        }
+    }
+
+    fun askDelete(evidenceId: String, kind: String, spaceId: String, routeId: String) {
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            // Asked again, so the dialog counts what is true now.
+            val preview = runCatching { client.deletionPreview(evidenceId) }
+                .getOrElse { _state.value.deletable?.takeIf { it.first == evidenceId }?.second }
+            if (started != pairing || preview == null) return@launch
+            _state.value = _state.value.copy(
+                deletable = evidenceId to preview,
+                deletion = preview.takeIf { it.canDelete }?.let {
+                    PendingDeletion(evidenceId, kind, spaceId, it, setOf(evidenceId, routeId))
+                },
+            )
+        }
+    }
+
+    fun askDeleteUnsent(rowId: String, kind: String, spaceId: String) {
+        _state.value = _state.value.copy(deletion = PendingDeletion(rowId, kind, spaceId, preview = null))
+    }
+
+    fun cancelDeletion() {
+        if (_state.value.deletion?.busy != true) _state.value = _state.value.copy(deletion = null)
+    }
+
+    fun confirmDeletion() {
+        val asked = _state.value.deletion ?: return
+        if (asked.busy) return
+        val started = pairing
+        _state.value = _state.value.copy(deletion = asked.copy(busy = true, error = null))
+        fun failed(words: String, dialog: PendingDeletion = asked) {
+            if (started == pairing) {
+                _state.value = _state.value.copy(deletion = dialog.copy(busy = false, error = words))
+            }
+        }
+        viewModelScope.launch {
+            try {
+                if (asked.preview == null) {
+                    val removal = if (asked.kind == NOTE_KIND_TEXT) {
+                        app.commands.delete(asked.id)
+                    } else {
+                        app.uploader.delete(asked.id)
+                    }
+                    when (removal) {
+                        Removal.Erased -> finishDeletion(asked)
+                        Removal.Unsure -> failed("It may already have reached the server. Connect to delete it.")
+                        // It did arrive: the server's deletion, and its own words, apply.
+                        is Removal.Sent -> {
+                            val client = app.client() ?: return@launch failed("Connect to delete it.")
+                            val preview = client.deletionPreview(removal.evidenceId)
+                            val dialog = asked.copy(
+                                id = removal.evidenceId,
+                                preview = preview,
+                                shownAs = asked.shownAs + removal.evidenceId,
+                            )
+                            if (preview.canDelete) {
+                                failed("It had already been sent. Deleting it now erases it on the server.", dialog)
+                            } else {
+                                failed("It had already been sent, and you may not delete it there.", dialog)
+                            }
+                        }
+                    }
+                } else {
+                    val client = app.client() ?: return@launch failed("Connect to delete this note.")
+                    client.deleteNote(asked.id)
+                    if (started != pairing) return@launch
+                    leftThePhone(asked.id, app.accounts.current)
+                    finishDeletion(asked)
+                    refresh()
+                    if (_state.value.allNotes.opened) reloadNotes()
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failed(deletionProblem(error))
+            }
+        }
+    }
+
+    private fun finishDeletion(done: PendingDeletion) {
+        closeDetail()
+        _state.value = _state.value.copy(deletion = null, deleted = done.shownAs)
+    }
+
+    fun deletionShown() {
+        _state.value = _state.value.copy(deleted = emptySet())
     }
 }

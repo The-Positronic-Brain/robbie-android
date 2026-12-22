@@ -52,6 +52,8 @@ fun WrittenNoteScreen(
     missions: @Composable () -> Unit,
     /** Asks the server about a note it is still processing. */
     onCheckProcessed: suspend () -> Asked = { Asked.DONE },
+    /** Null where the note cannot be deleted. */
+    onDelete: (() -> Unit)? = null,
 ) {
     val check by rememberUpdatedState(onCheckProcessed)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -152,6 +154,7 @@ fun WrittenNoteScreen(
                         }
                     }
                 }
+                onDelete?.let { item(key = "delete") { DeleteNoteButton(it) } }
             }
         }
     }

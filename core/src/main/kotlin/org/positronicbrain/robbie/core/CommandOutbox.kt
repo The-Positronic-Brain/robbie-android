@@ -171,6 +171,10 @@ interface CommandDao {
     )
     suspend fun markDeferred(id: String, error: String)
 
+    /** Recorded before a command leaves, so that one whose answer was lost is known to have. */
+    @Query("UPDATE pending_commands SET attempts = MAX(attempts, 1) WHERE clientCommandId = :id")
+    suspend fun markSubmitted(id: String)
+
     @Query("SELECT refusedReason FROM pending_commands WHERE clientCommandId = :id")
     suspend fun refusedReason(id: String): String?
 

@@ -1,6 +1,8 @@
 package org.positronicbrain.robbie.core
 
 import java.time.Instant
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.JsonObject
@@ -39,10 +41,38 @@ class CommandSender(
      * Send what is queued. A created mission's "start it" move can only be written once the
      * server has named the mission, so after a round that wrote one the queue is read once more.
      */
+    /** Held while commands are on the way, so a deletion waits for their answer. */
+    private val gate = Mutex()
+
+    /**
+     * Delete a written note not known to be on the server. One that was submitted and not
+     * answered is sent again first: the id makes that harmless, and only the answer tells
+     * whether there is something on the server to delete.
+     */
+    suspend fun delete(id: String): Removal {
+        suspend fun row() = dao.all().firstOrNull { it.clientCommandId == id }
+        suspend fun answered() = gate.withLock {
+            val command = row() ?: return@withLock Removal.Erased
+            val evidenceId = command.evidenceId
+            when {
+                command.state == PendingCommand.STATE_SENT && evidenceId != null -> Removal.Sent(evidenceId)
+                command.state == PendingCommand.STATE_PENDING && command.attempts > 0 -> Removal.Unsure
+                else -> {
+                    dao.delete(id)
+                    Removal.Erased
+                }
+            }
+        }
+        val first = answered()
+        if (first != Removal.Unsure) return first
+        drain()
+        return answered()
+    }
+
     suspend fun drain(): Result {
-        var total = drainOnce()
+        var total = gate.withLock { drainOnce() }
         if (total.followUps > 0) {
-            val next = drainOnce()
+            val next = gate.withLock { drainOnce() }
             total = Result(
                 sent = total.sent + next.sent,
                 refused = total.refused + next.refused,
@@ -103,6 +133,7 @@ class CommandSender(
             )
         }
 
+        queued.forEach { dao.markSubmitted(it.clientCommandId) }
         val response = try {
             client.submitClientCommands(envelopes)
         } catch (error: BrainError) {

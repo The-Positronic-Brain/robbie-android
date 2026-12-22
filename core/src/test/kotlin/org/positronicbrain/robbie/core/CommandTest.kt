@@ -2,6 +2,7 @@ package org.positronicbrain.robbie.core
 
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
@@ -280,6 +281,7 @@ class CommandSenderTest {
             )
         }
 
+        override suspend fun markSubmitted(id: String) = update(id) { it.copy(attempts = maxOf(it.attempts, 1)) }
         override suspend fun markDeferred(id: String, error: String) = update(id) {
             it.copy(attempts = it.attempts + 1, lastError = error)
         }
@@ -300,7 +302,7 @@ class CommandSenderTest {
             val index = rows.indexOfFirst { it.clientCommandId == id }
             if (index >= 0) rows[index] = change(rows[index])
         }
-        override suspend fun setEvidence(id: String, evidenceId: String) = Unit
+        override suspend fun setEvidence(id: String, evidenceId: String) = update(id) { it.copy(evidenceId = evidenceId) }
         override suspend fun setListed(id: String) = Unit
     }
 
@@ -349,6 +351,66 @@ class CommandSenderTest {
 
         assertEquals(0, result.sent)
         assertEquals(0, result.deferred)
+    }
+
+    private fun written() = textCaptureCommand("01930000-0000-7000-8000-0000000000b0", "Lucia", "")
+
+    private fun accepted() = FakeServer(answerFor = {
+        BatchedCommandResult(
+            it.clientCommandId, status = "accepted", commandId = "cmd-1",
+            result = kotlinx.serialization.json.buildJsonObject {
+                put("evidence_id", kotlinx.serialization.json.JsonPrimitive("ev-1"))
+            },
+        )
+    })
+
+    @Test
+    fun `a written note deleted before it was sent never is`() = runTest {
+        val note = written()
+        val dao = FakeCommandDao(note)
+        val server = accepted()
+        val sender = CommandSender(dao) { server }
+
+        assertEquals(Removal.Erased, sender.delete(note.clientCommandId))
+        sender.drain()
+
+        assertTrue(server.sent.isEmpty())
+        assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test
+    fun `deleting a written note on its way waits and finds it sent`() = runTest {
+        val note = written()
+        val dao = FakeCommandDao(note)
+        val answer = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val inner = accepted()
+        val server = object : CommandApi by inner {
+            override suspend fun submitClientCommands(commands: List<CommandEnvelope>): ClientCommandBatchResult {
+                answer.await()
+                return inner.submitClientCommands(commands)
+            }
+        }
+        val sender = CommandSender(dao) { server }
+
+        val drain = async { sender.drain() }
+        testScheduler.runCurrent()
+        val removal = async { sender.delete(note.clientCommandId) }
+        testScheduler.runCurrent()
+        assertTrue(!removal.isCompleted)
+        answer.complete(Unit)
+
+        assertEquals(Removal.Sent("ev-1"), removal.await())
+        drain.await()
+    }
+
+    @Test
+    fun `a written note whose answer was lost is not called erased while nobody can be asked`() = runTest {
+        val note = written().copy(attempts = 1)
+        val dao = FakeCommandDao(note)
+
+        assertEquals(Removal.Unsure, CommandSender(dao) { FakeServer(meFails = true) }.delete(note.clientCommandId))
+        assertEquals(1, dao.rows.size)
+        assertEquals(Removal.Sent("ev-1"), CommandSender(dao) { accepted() }.delete(note.clientCommandId))
     }
 
     @Test

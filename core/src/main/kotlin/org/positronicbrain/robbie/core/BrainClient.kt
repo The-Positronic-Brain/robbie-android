@@ -53,7 +53,7 @@ class BrainClient(
     /** Supplies a bearer token; `force` means "the last one was refused, mint another". */
     private val accessToken: suspend (force: Boolean) -> String?,
     private val http: OkHttpClient = defaultHttp(),
-) : UploadApi, CommandApi, NotesApi, MissionSuggestionsApi {
+) : UploadApi, CommandApi, NotesApi, MissionSuggestionsApi, DeletionApi {
     private val base: HttpUrl = requireNotNull(baseUrl.trimEnd('/').toHttpUrlOrNull()) {
         "That is not a valid server address."
     }
@@ -176,6 +176,20 @@ class BrainClient(
                 .build()
         },
         NoteList.serializer(),
+    )
+
+    override suspend fun deletionPreview(evidenceId: String): DeletionPreview = decode(
+        send { h ->
+            Request.Builder().url(url("v1", "evidence", evidenceId, "deletion")).headers(h).get().build()
+        },
+        DeletionPreview.serializer(),
+    )
+
+    override suspend fun deleteEvidence(evidenceId: String): DeletionResult = decode(
+        send { h ->
+            Request.Builder().url(url("v1", "evidence", evidenceId)).headers(h).delete().build()
+        },
+        DeletionResult.serializer(),
     )
 
     suspend fun note(noteId: String): NoteDetail = decode(

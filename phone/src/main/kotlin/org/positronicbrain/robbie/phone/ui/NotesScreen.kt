@@ -119,6 +119,8 @@ import org.positronicbrain.robbie.core.WatchHandoff
 import org.positronicbrain.robbie.core.NoteStage
 import org.positronicbrain.robbie.core.Outline
 import org.positronicbrain.robbie.core.OutboxNote
+import org.positronicbrain.robbie.core.NOTE_KIND_AUDIO
+import org.positronicbrain.robbie.core.NOTE_KIND_TEXT
 import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.attentionLabel
 import org.positronicbrain.robbie.core.homeHeadline
@@ -149,6 +151,9 @@ fun NotesScreen(
     onRefresh: () -> Unit,
     onOpen: (String) -> Unit,
     onDiscard: (OutboxNote) -> Unit,
+    onSendAgain: (String) -> Unit,
+    /** Row id, kind and space of something that has not been sent. */
+    onDeleteUnsent: (String, String, String) -> Unit,
     onOpenInbox: () -> Unit,
     onOpenReview: () -> Unit,
     onOpenKnown: () -> Unit,
@@ -384,6 +389,8 @@ fun NotesScreen(
                     QueuedRow(
                         note = note,
                         onDiscard = { onDiscard(note) },
+                        onSendAgain = { onSendAgain(note.id) },
+                        onDelete = { onDeleteUnsent(note.id, NOTE_KIND_AUDIO, note.spaceId) },
                         onChoose = { onChooseForRecording(note.id, it) },
                     )
                 }
@@ -396,6 +403,7 @@ fun NotesScreen(
                         onReview = onOpenReview,
                         review = state.review,
                         onChoose = { onChooseForCommand(pending.clientCommandId, it) },
+                        onDelete = { onDeleteUnsent(pending.clientCommandId, NOTE_KIND_TEXT, pending.spaceId) },
                     )
                 }
 
@@ -1141,7 +1149,13 @@ private fun needsChoice(owner: String?, spaceId: String, pending: Boolean): Bool
     pending && spaceId.isEmpty() && !isUnresolvedOwner(owner)
 
 @Composable
-private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit, onChoose: (String) -> Unit) {
+private fun QueuedRow(
+    note: OutboxNote,
+    onDiscard: () -> Unit,
+    onChoose: (String) -> Unit,
+    onSendAgain: () -> Unit,
+    onDelete: () -> Unit,
+) {
     val held = needsChoice(note.accountId, note.spaceId, note.state == OutboxNote.STATE_PENDING)
     val refused = note.state == OutboxNote.STATE_REFUSED
     val g = graphColors
@@ -1168,9 +1182,18 @@ private fun QueuedRow(note: OutboxNote, onDiscard: () -> Unit, onChoose: (String
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         if (held) ChooseSpaceButton(onChoose)
-        if (refused || held) {
-            TextButton(onClick = onDiscard, contentPadding = PaddingValues(horizontal = 0.dp)) {
-                Text("Discard this recording")
+        if (refused) {
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                TextButton(onClick = onSendAgain, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text("Send again")
+                }
+                TextButton(onClick = onDiscard, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                    Text("Discard this recording")
+                }
+            }
+        } else if (note.state != OutboxNote.STATE_SENT) {
+            TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text("Delete this recording", color = g.danger)
             }
         }
     }
@@ -1195,6 +1218,7 @@ private fun PendingCommandRow(
     onChoose: (String) -> Unit,
     onReview: () -> Unit,
     review: List<ReviewClaim>?,
+    onDelete: () -> Unit,
 ) {
     val held = needsChoice(command.accountId, command.spaceId, command.state == PendingCommand.STATE_PENDING)
     val refused = command.state == PendingCommand.STATE_REFUSED
@@ -1228,6 +1252,11 @@ private fun PendingCommandRow(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
         if (held) ChooseSpaceButton(onChoose)
+        if (command.commandType == "capture.create" && command.state == PendingCommand.STATE_PENDING) {
+            TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 0.dp)) {
+                Text("Delete note", color = g.danger)
+            }
+        }
         if (refused) {
             // Offered, never done for the person: they read it again and decide.
             if (command.commandType == "claim.accept") {

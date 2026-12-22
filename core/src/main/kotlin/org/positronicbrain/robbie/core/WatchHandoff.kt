@@ -53,14 +53,14 @@ class WatchHandoff(
         if (unowned().any { it.id == id }) inbox.release(id)
     }
 
-    suspend fun isKnown(id: String): Boolean = dao.count(id) > 0
+    suspend fun isKnown(id: String): Boolean = dao.count(id) > 0 || erasedMarker(recordingsDir, id).exists()
 
     /** Move every waiting note with a known owner into the outbox. Returns how many were queued. */
     suspend fun adopt(): Int = lock.withLock {
         var queued = 0
         for (entry in inbox.waiting()) {
             val header = entry.header
-            if (dao.count(header.id) > 0) {
+            if (isKnown(header.id)) {
                 inbox.release(header.id)
                 continue
             }
@@ -72,7 +72,7 @@ class WatchHandoff(
 
     private suspend fun queue(entry: WatchQueue.Entry, to: CaptureTarget): Boolean {
         val header = entry.header
-        if (dao.count(header.id) > 0) {
+        if (isKnown(header.id)) {
             inbox.release(header.id)
             return false
         }
