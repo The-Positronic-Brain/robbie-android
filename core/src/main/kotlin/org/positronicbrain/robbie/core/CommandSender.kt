@@ -2,6 +2,8 @@ package org.positronicbrain.robbie.core
 
 import java.time.Instant
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 
 /**
  * Draining queued decisions (spec §17.3).
@@ -131,6 +133,8 @@ class CommandSender(
                 }
                 else -> when {
                     result.status != "rejected" -> {
+                        // Before the row reads as sent, so it is never sent and nameless.
+                        producedEvidence(result)?.let { dao.setEvidence(command.clientCommandId, it) }
                         val next = missionStartFollowUp(command, result)?.copy(accountId = command.accountId)
                         if (next != null) {
                             // Written before the create is marked sent, under an id derived from
@@ -177,6 +181,10 @@ class CommandSender(
     }
 
     private fun PendingCommand.id() = clientCommandId
+
+    private fun producedEvidence(result: BatchedCommandResult): String? = (result.result as? JsonObject)?.let {
+        ((it["evidenceId"] ?: it["evidence_id"]) as? JsonPrimitive)?.content
+    }
 
     companion object {
         /**

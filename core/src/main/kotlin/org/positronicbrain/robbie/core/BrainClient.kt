@@ -51,7 +51,7 @@ class BrainClient(
     /** Supplies a bearer token; `force` means "the last one was refused, mint another". */
     private val accessToken: suspend (force: Boolean) -> String?,
     private val http: OkHttpClient = defaultHttp(),
-) : UploadApi, CommandApi {
+) : UploadApi, CommandApi, NotesApi {
     private val base: HttpUrl = requireNotNull(baseUrl.trimEnd('/').toHttpUrlOrNull()) {
         "That is not a valid server address."
     }
@@ -153,7 +153,37 @@ class BrainClient(
         UploadSession.serializer(),
     )
 
-    suspend fun listVoiceNotes(spaceIds: List<String>): AudioEvidenceList = decode(
+    /** Every note, spoken and written, newest first. A 404 means the server predates it. */
+    override suspend fun notes(query: NotesQuery, cursor: String?, limit: Int): NoteList = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "notes",
+                        query = buildMap {
+                            put("space_ids", query.spaceIds.joinToString(","))
+                            query.kind?.let { put("kind", it) }
+                            query.text.trim().takeIf { it.isNotEmpty() }?.let { put("q", it) }
+                            cursor?.let { put("cursor", it) }
+                            put("limit", limit.coerceIn(1, 100).toString())
+                        },
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        NoteList.serializer(),
+    )
+
+    suspend fun note(noteId: String): NoteDetail = decode(
+        send { h ->
+            Request.Builder().url(url("v1", "notes", noteId)).headers(h).get().build()
+        },
+        NoteDetail.serializer(),
+    )
+
+    override suspend fun listVoiceNotes(spaceIds: List<String>): AudioEvidenceList = decode(
         send { h ->
             // Scope is explicit on every query. §3.6 has no implicit "everything", and there is
             // no client-side default here that would quietly invent one.

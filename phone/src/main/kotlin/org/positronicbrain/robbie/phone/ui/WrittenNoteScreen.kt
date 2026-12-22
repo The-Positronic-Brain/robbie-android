@@ -1,0 +1,110 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package org.positronicbrain.robbie.phone.ui
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import org.positronicbrain.robbie.core.ClaimStanding
+import org.positronicbrain.robbie.core.GraphNode
+import org.positronicbrain.robbie.core.NoteDetail
+
+/** A written note, read as it was written, with what the brain holds that rests on it. */
+@Composable
+fun WrittenNoteScreen(note: NoteDetail, claims: List<GraphNode>, onBack: () -> Unit, onOpenReview: () -> Unit) {
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = { RobbieTopBar("Note", onBack) },
+    ) { padding ->
+        SelectionContainer(Modifier.padding(padding)) {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                item(key = "head") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        NoteTitle(
+                            note.title, note.titleIsAuto,
+                            style = MaterialTheme.typography.headlineSmall, maxLines = 6,
+                        )
+                        Text(
+                            "${dayLabel(note.capturedAt)} ${timeLabel(note.capturedAt)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        SpaceTag(note.spaceId)
+                    }
+                }
+                var path: List<String>? = null
+                note.segments.sortedBy { it.ordinal }.forEach { segment ->
+                    val heading = segment.headingPath?.takeIf { it.isNotEmpty() && it != path }
+                    path = segment.headingPath
+                    item(key = segment.id) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            heading?.let {
+                                Text(
+                                    it.last(),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    modifier = Modifier.semantics { heading() },
+                                )
+                            }
+                            Text(segment.content, style = MaterialTheme.typography.bodyLarge)
+                        }
+                    }
+                }
+                if (claims.isNotEmpty()) {
+                    item(key = "claims-title") {
+                        Text(
+                            "What the brain holds from this",
+                            style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                    }
+                    claims.forEach { claim ->
+                        item(key = "c-${claim.id}") {
+                            val standing = if (claim.needsReview) ClaimStanding.IN_DOUBT else ClaimStanding.HELD
+                            Row {
+                                ClaimGlyph(standing, Modifier.size(32.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Column {
+                                    Text(claim.label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(
+                                        standing.label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (note.claims.proposed > 0 || note.claims.inDoubt > 0) {
+                    item(key = "review") {
+                        TextButton(onClick = onOpenReview, modifier = Modifier.heightIn(min = 48.dp)) {
+                            Text("Review ${note.claims.proposed + note.claims.inDoubt} waiting")
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

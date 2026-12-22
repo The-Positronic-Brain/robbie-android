@@ -67,6 +67,17 @@ class NoteCacheTest {
         override suspend fun deleteNotesOutside(keep: List<String>) = Unit
         override suspend fun deleteMissionsOutside(keep: List<String>) = Unit
         override suspend fun deleteNotifications(ids: List<String>) = Unit
+        val items = mutableListOf<CachedNoteItem>()
+        override suspend fun putNoteItems(items: List<CachedNoteItem>) {
+            items.forEach { new -> this.items.removeAll { it.accountId == new.accountId && it.id == new.id } }
+            this.items += items
+        }
+        override suspend fun noteItems(accountId: String) = items.filter { it.accountId == accountId }
+        override suspend fun deleteNoteItems(accountId: String, spaceId: String) {
+            items.removeAll { it.accountId == accountId && it.spaceId == spaceId }
+        }
+        override suspend fun deleteNoteItemsOutside(keep: List<String>) { items.removeAll { it.spaceId !in keep } }
+        override suspend fun clearNoteItems() = items.clear()
     }
 
     private fun notification(

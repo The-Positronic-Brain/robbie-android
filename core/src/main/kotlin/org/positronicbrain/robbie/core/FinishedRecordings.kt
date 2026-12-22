@@ -131,21 +131,37 @@ class FinishedRecordings(
     }
 
     /**
-     * File what a dead process left behind: closed recordings with a named owner, and ones that
-     * died while stopping if the file turns out to be playable. A file with no sidecar, or one
-     * the recorder was never told to close, is left alone.
+     * File what a dead process left behind. A closed recording is filed as it is; one cut short
+     * is filed up to its last whole page. When not even that can be read it is deleted, unless
+     * it died inside the stop, where the file stays. [onInterrupted] says which happened, so
+     * the person can be told: true when the audio was kept.
      */
-    suspend fun recover(dir: File): Int {
+    suspend fun recover(dir: File, onInterrupted: (kept: Boolean) -> Unit = {}): Int {
         var filed = 0
         for (side in dir.listFiles { f -> f.name.endsWith(".rec") }.orEmpty()) {
             val audio = File(dir, "${side.nameWithoutExtension}.ogg")
             if (live.containsKey(audio.absolutePath)) continue
             val note = read(audio)?.takeIf { it.accountId != null } ?: continue
+            var cutShort = false
             if (note.durationMs == null) {
-                if (!note.stopping || !audio.exists()) continue
-                finish(audio, durationOf(audio) ?: continue)
+                var duration = if (note.stopping && audio.exists()) durationOf(audio) else null
+                if (duration == null) {
+                    duration = salvageOgg(audio)
+                    cutShort = duration != null
+                }
+                if (duration == null) {
+                    if (!note.stopping) {
+                        abandon(audio)
+                        onInterrupted(false)
+                    }
+                    continue
+                }
+                finish(audio, duration)
             }
-            if (file(audio)) filed += 1
+            if (file(audio)) {
+                filed += 1
+                if (cutShort) onInterrupted(true)
+            }
         }
         return filed
     }

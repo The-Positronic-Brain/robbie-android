@@ -1,4 +1,7 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+)
 
 package org.positronicbrain.robbie.phone.ui
 
@@ -10,7 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.material3.AlertDialog
+import org.positronicbrain.robbie.core.Unsent
 import androidx.compose.material3.Card
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
@@ -60,7 +65,8 @@ fun SettingsScreen(
     onRequestNotificationPermission: () -> Unit,
     onUnpair: () -> Unit,
     /** Recordings and decisions still on this phone, warned about before unpairing. */
-    unsentCount: Int = 0,
+    unsent: Unsent = Unsent(0, 0),
+    recording: Boolean = false,
 ) {
     LaunchedEffect(Unit) { onLoad() }
 
@@ -177,7 +183,7 @@ fun SettingsScreen(
                 // Chips rather than a slider: a slider writes on every pixel of a drag, which
                 // would be a dozen requests for one decision, and the useful values here are
                 // four, not thirteen.
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(0, 2, 4, 8).forEach { limit ->
                         FilterChip(
                             selected = current.maxInterruptionsPerHour == limit,
@@ -195,7 +201,7 @@ fun SettingsScreen(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(
                         "low" to "Everything",
                         "normal" to "Ordinary and up",
@@ -284,15 +290,7 @@ fun SettingsScreen(
                 Text(
                     "This phone's key is deleted, it stops being signed in, and what it " +
                         "remembers is erased." +
-                        when (unsentCount) {
-                            0 -> ""
-                            1 -> "\n\n1 item has not been sent yet. It stays on this phone, " +
-                                "hidden from anyone else, and is sent only if you pair this " +
-                                "phone as yourself again."
-                            else -> "\n\n$unsentCount items have not been sent yet. They stay " +
-                                "on this phone, hidden from anyone else, and are sent only if " +
-                                "you pair this phone as yourself again."
-                        },
+                        unpairWarnings(unsent, recording),
                 )
             },
             confirmButton = {
@@ -368,5 +366,26 @@ private fun HourPicker(label: String, value: String, onChange: (String) -> Unit)
             steps = 22,
             modifier = Modifier.fillMaxWidth(),
         )
+    }
+}
+
+private fun unpairWarnings(unsent: Unsent, recording: Boolean): String = buildString {
+    if (recording) {
+        append(
+            "\n\nA recording is in progress. Unpairing stops it. The audio stays on this phone and " +
+                "is sent after you pair it as yourself again.",
+        )
+    }
+    if (unsent.waiting > 0) {
+        val one = unsent.waiting == 1
+        append("\n\n${unsent.waiting} ${if (one) "item has" else "items have"} not been sent yet. ")
+        append(if (one) "It stays" else "They stay")
+        append(" on this phone, hidden from anyone else, and ${if (one) "is" else "are"} sent only if ")
+        append("you pair this phone as yourself again.")
+    }
+    if (unsent.refused > 0) {
+        val one = unsent.refused == 1
+        append("\n\n${unsent.refused} ${if (one) "item was" else "items were"} refused by the brain. ")
+        append("${if (one) "It is" else "They are"} kept on this phone and will not be sent again.")
     }
 }

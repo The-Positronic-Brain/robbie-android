@@ -57,6 +57,12 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
+import androidx.compose.ui.platform.LocalDensity
+import org.positronicbrain.robbie.core.NotesPage
+import org.positronicbrain.robbie.core.NotesQuery
+import org.positronicbrain.robbie.core.NotesSource
+import org.positronicbrain.robbie.core.asVoiceNote
+import org.positronicbrain.robbie.core.withSent
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -164,6 +170,8 @@ fun NotesScreen(
     onDiscardStray: (String) -> Unit,
     /** The title and voices switch as typed, so that any stop keeps them. */
     onDescribeRecording: (title: String, diarize: Boolean) -> Unit,
+    onOpenAllNotes: () -> Unit,
+    onDismissInterrupted: () -> Unit,
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var diarize by rememberSaveable { mutableStateOf(false) }
@@ -184,7 +192,7 @@ fun NotesScreen(
         state.missions, state.openQuestionCount,
     ) {
         homeSummary(
-            notes = state.notes,
+            notes = state.notes.map { it.asVoiceNote() },
             queued = state.queued,
             commands = state.queuedCommands,
             review = state.review,
@@ -200,11 +208,22 @@ fun NotesScreen(
     val missions = state.missions.filter {
         it.state != "done" && it.state != "archived" && inView(it.spaceId, state.viewFilter)
     }
-    val notes = state.notes.filter { inView(it.spaceId, state.viewFilter) }.take(NoteCache.NOTE_LIMIT)
+    // What the server lists, plus what was just sent and it has not listed yet.
+    val viewed = state.viewFilter?.let(::listOf)
+        ?: (state.spaces.map { it.id } + state.notes.map { it.spaceId }).distinct()
+    val listed = withSent(
+        NotesPage(
+            state.notes.filter { inView(it.spaceId, state.viewFilter) },
+            state.noteTotals.filterKeys { inView(it, state.viewFilter) }.values.sum(),
+        ),
+        state.local,
+        NotesQuery(viewed),
+    )
+    val notes = listed.items.take(HOME_NOTES)
 
     // Fixed item indices the attention rows scroll to. Header, attention, shortcuts, missions,
     // then "on this phone".
-    val phoneSectionIndex = 4 + (if (missions.isNotEmpty()) 1 else 0)
+    val phoneSectionIndex = 4 + (if (missions.isNotEmpty()) 1 else 0) + (if (state.interrupted != null) 1 else 0)
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -265,10 +284,21 @@ fun NotesScreen(
                         headline = homeHeadline(summary),
                         unread = state.unreadCount,
                         error = state.error,
-                        stale = state.fromCache && state.notes.isNotEmpty(),
+                        stale = state.fromCache && !state.reached && state.notes.isNotEmpty(),
                         onOpenInbox = onOpenInbox,
                         onOpenSettings = onOpenSettings,
                     )
+                }
+
+                state.interrupted?.let { words ->
+                    item(key = "interrupted") {
+                        Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp)) {
+                            Text(words, style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = onDismissInterrupted, modifier = Modifier.heightIn(min = 48.dp)) {
+                                Text("OK")
+                            }
+                        }
+                    }
                 }
 
                 item(key = "attention") {
@@ -360,14 +390,20 @@ fun NotesScreen(
                 }
 
                 item(key = "notes-title") {
-                    SectionTitle(
-                        "Notes",
-                        trailing = if (summary.transcribing > 0) {
-                            "${summary.transcribing} in progress"
-                        } else {
-                            null
-                        },
-                    )
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable(onClickLabel = "See all notes", role = Role.Button, onClick = onOpenAllNotes),
+                    ) {
+                        SectionTitle(
+                            "Notes",
+                            trailing = if (summary.transcribing > 0) {
+                                "${summary.transcribing} in progress"
+                            } else {
+                                null
+                            },
+                        )
+                    }
                 }
 
                 when {
@@ -376,7 +412,7 @@ fun NotesScreen(
                         // people remember when they said something.
                         var lastDay: String? = null
                         notes.forEachIndexed { index, note ->
-                            val day = dayLabel(note.occurredAt ?: note.createdAt)
+                            val day = dayLabel(note.capturedAt)
                             if (day != lastDay) {
                                 lastDay = day
                                 item(key = "day-$day-${note.id}") {
@@ -406,13 +442,31 @@ fun NotesScreen(
                         }
                     }
                     waiting.isEmpty() -> {
-                        item(key = "empty") { NotesEmpty(offline = state.fromCache || state.error != null) }
+                        item(key = "empty") {
+                            NotesEmpty(offline = !state.reached && (state.fromCache || state.error != null))
+                        }
                     }
+                }
+
+                if (listed.total > 0 || state.notes.isNotEmpty()) {
+                    item(key = "see-all") {
+                        TextButton(
+                            onClick = onOpenAllNotes,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 16.dp),
+                        ) {
+                            Text(if (listed.total == 1) "See all 1 note" else "See all ${listed.total} notes")
+                        }
+                    }
+                }
+                if (state.notesSource == NotesSource.OLD_SERVER) {
+                    item(key = "old-server") { OldServerNotice() }
                 }
             }
         }
     }
 }
+
+private const val HOME_NOTES = 8
 
 /** False when the person has turned animations off (Settings → Accessibility → Remove animations). */
 @Composable
@@ -716,17 +770,16 @@ private fun Shortcuts(
     onOpenGraph: () -> Unit,
 ) {
     val g = graphColors
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp),
-    ) {
+    // With larger text three columns cannot hold the words, so they stack.
+    val stacked = LocalDensity.current.fontScale > 1.15f
+    val tiles: @Composable (Modifier) -> Unit = { tile ->
         Shortcut(
             label = "What I know",
             detail = "Accepted claims",
             icon = R.drawable.ic_lucide_book_open,
             color = g.claim,
             onClick = onOpenKnown,
-            modifier = Modifier.weight(1f),
+            modifier = tile,
         )
         Shortcut(
             label = "Missions",
@@ -734,7 +787,7 @@ private fun Shortcuts(
             icon = R.drawable.ic_lucide_flag,
             color = g.missionText,
             onClick = onOpenMissions,
-            modifier = Modifier.weight(1f),
+            modifier = tile,
         )
         Shortcut(
             label = "Belief map",
@@ -742,8 +795,16 @@ private fun Shortcuts(
             icon = R.drawable.ic_lucide_share_2,
             color = g.entity,
             onClick = onOpenGraph,
-            modifier = Modifier.weight(1f),
+            modifier = tile,
         )
+    }
+    val frame = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp)
+    if (stacked) {
+        Column(frame, verticalArrangement = Arrangement.spacedBy(8.dp)) { tiles(Modifier.fillMaxWidth()) }
+    } else {
+        Row(frame, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            tiles(Modifier.weight(1f))
+        }
     }
 }
 
@@ -771,15 +832,11 @@ private fun Shortcut(
                 label,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
             Text(
                 detail,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -817,7 +874,7 @@ private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) 
                                 if (questions > 0) ", $questions open questions" else ""
                         }
                         .heightIn(min = 56.dp)
-                        .widthIn(max = 260.dp)
+                        .widthIn(max = 260.dp * LocalDensity.current.fontScale.coerceAtLeast(1f))
                         .padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp),
                 ) {
                     MissionGlyph(mission.state, Modifier.size(40.dp))
@@ -826,7 +883,7 @@ private fun Missions(missions: List<MissionListItem>, onOpen: (MissionListItem) 
                         Text(
                             mission.title,
                             style = MaterialTheme.typography.titleSmall,
-                            maxLines = 1,
+                            maxLines = 3,
                             overflow = TextOverflow.Ellipsis,
                         )
                         SpaceTag(mission.spaceId)
@@ -876,153 +933,6 @@ private fun SectionTitle(text: String, trailing: String? = null) {
 // ---------------------------------------------------------------------------------------------
 // The notes spine
 // ---------------------------------------------------------------------------------------------
-
-private val SPINE_WIDTH = 56.dp
-private val SPINE_NODE_Y = 30.dp
-
-@Composable
-private fun DayMarker(day: String, first: Boolean) {
-    val line = MaterialTheme.colorScheme.outlineVariant
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 16.dp, end = 20.dp),
-    ) {
-        Canvas(Modifier.width(SPINE_WIDTH).fillMaxHeight().clearAndSetSemantics { }) {
-            val x = size.width / 2
-            val d = density
-            if (!first) drawLine(line, Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f * d)
-            drawLine(line, Offset(x, size.height / 2), Offset(x, size.height), strokeWidth = 2f * d)
-            drawCircle(line, radius = 4f * d, center = Offset(x, size.height / 2))
-        }
-        Text(
-            day,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(vertical = 10.dp).semantics { heading() },
-        )
-    }
-}
-
-@Composable
-private fun stageColor(stage: NoteStage): Color {
-    val g = graphColors
-    return when (stage) {
-        NoteStage.READY -> g.evidence
-        NoteStage.TRANSCRIBING -> g.claim
-        NoteStage.WAITING -> MaterialTheme.colorScheme.onSurfaceVariant
-        NoteStage.FAILED -> g.danger
-    }
-}
-
-/**
- * One note on the spine: the map's evidence hexagon, whose outline says where it is — dotted
- * while it waits, dashed while it is transcribed, solid once it can be read. A ring in Memory
- * Gold marks a transcript a person corrected, the one place gold appears on this screen.
- */
-@Composable
-private fun NoteRow(note: AudioEvidence, last: Boolean, onClick: () -> Unit) {
-    val stage = noteStage(note.ingestState)
-    val color = stageColor(stage)
-    val line = MaterialTheme.colorScheme.outlineVariant
-    val gold = humanAuthorityColor
-    val corrected = note.transcriptEditedAt != null
-    val icon = painterResource(
-        if (stage == NoteStage.FAILED) R.drawable.ic_lucide_file_x else R.drawable.ic_lucide_audio_lines,
-    )
-    val outline = when (stage) {
-        NoteStage.WAITING -> Outline.DOTTED
-        NoteStage.TRANSCRIBING -> Outline.DASHED
-        else -> Outline.SOLID
-    }
-    val onNode = graphColors.onNode
-    val title = note.title ?: "Untitled note"
-    val time = timeLabel(note.occurredAt ?: note.createdAt)
-    val duration = formatDuration(note.durationMs ?: 0)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(IntrinsicSize.Min)
-            .clickable(onClickLabel = "Open note", role = Role.Button, onClick = onClick)
-            .padding(start = 16.dp, end = 20.dp),
-    ) {
-        Canvas(Modifier.width(SPINE_WIDTH).fillMaxHeight().clearAndSetSemantics { }) {
-            val d = density
-            val x = size.width / 2
-            val y = SPINE_NODE_Y.toPx()
-            val r = 15f * d
-            drawLine(line, Offset(x, 0f), Offset(x, y), strokeWidth = 2f * d)
-            if (!last) drawLine(line, Offset(x, y), Offset(x, size.height), strokeWidth = 2f * d)
-            val c = Offset(x, y)
-            val solid = stage == NoteStage.READY || stage == NoteStage.FAILED
-            // Background disc so the spine does not show through a hollow node.
-            drawPath(nodePath(NodeShape.HEXAGON, c, r), if (solid) color else Color.Transparent)
-            if (!solid) {
-                drawPath(nodePath(NodeShape.HEXAGON, c, r), color.copy(alpha = 0.12f))
-            }
-            drawPath(
-                nodePath(NodeShape.HEXAGON, c, r),
-                color,
-                style = Stroke(1.8f * d, pathEffect = outlineEffect(outline, d), cap = StrokeCap.Round),
-            )
-            drawIcon(icon, c, r * 1.05f, if (solid) onNode else color)
-            if (corrected) {
-                drawRing(NodeShape.HEXAGON, c, r, 4f * d, gold, 2f * d, null)
-            }
-        }
-        Column(
-            Modifier.weight(1f).padding(top = 12.dp, bottom = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Row(verticalAlignment = Alignment.Top) {
-                NoteTitle(note.title, note.titleIsAuto, modifier = Modifier.weight(1f))
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    time,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(top = 3.dp),
-                )
-            }
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    duration,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                // "Transcribed" is the normal case and the solid hexagon already says it; the
-                // words are kept for the states that are news.
-                if (stage != NoteStage.READY) Text(
-                    stateLabel(note.ingestState),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (stage == NoteStage.WAITING) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        color
-                    },
-                )
-                if ((note.speakerCount ?: 0) > 1) Pill("${note.speakerCount} voices")
-                // Someone has been through this transcript: what a person agrees was said.
-                if (corrected) Pill("Corrected", gold)
-                // Recorded as a conversation, transcribed as one voice.
-                if (note.diarizationUnavailable) Pill("One voice only")
-            }
-            SpaceTag(note.spaceId)
-            note.ingestError?.let {
-                Text(
-                    it,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
-                    maxLines = 3,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-        }
-    }
-}
 
 /** Asking the server for the first time: placeholder nodes on the spine, not a blank page. */
 @Composable
@@ -1152,13 +1062,19 @@ private fun UnownedWatchRow(note: WatchHandoff.Unowned, onClaim: () -> Unit, onD
 @Composable
 private fun StrayRow(stray: Stray, onClaim: () -> Unit, onDiscard: () -> Unit) {
     var confirming by remember { mutableStateOf<Boolean?>(null) }
-    val kind = stray.command?.let(::describeCommand) ?: "Recording"
+    val kind = strayKind(stray.command)
     PhoneRow(glyph = R.drawable.ic_lucide_ban, outline = Outline.DOTTED, color = graphColors.evidence) {
-        Text("$kind from an earlier pairing", style = MaterialTheme.typography.titleSmall)
+        Text(
+            if (stray.claimable) "$kind from an earlier pairing" else "$kind from another account on this phone",
+            style = MaterialTheme.typography.titleSmall,
+        )
         val at = java.time.Instant.ofEpochMilli(stray.atEpochMs).toString()
         Text(
-            "${dayLabel(at)} ${timeLabel(at)}. Not shown or sent." +
-                if (stray.claimable) "" else " It was for a space you cannot write to.",
+            "${dayLabel(at)} ${timeLabel(at)}. Its content is hidden." + if (stray.claimable) {
+                " Nothing is sent unless you say it is yours."
+            } else {
+                " It will be sent if that person pairs this phone again."
+            },
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -1179,10 +1095,10 @@ private fun StrayRow(stray: Stray, onClaim: () -> Unit, onDiscard: () -> Unit) {
         title = { Text(if (claim) "Is this yours?" else "Discard this item?") },
         text = {
             Text(
-                if (claim) {
-                    "It will be shown to you and sent from your account. Only claim what you made."
-                } else {
-                    "It is deleted from this phone and cannot be recovered. It may be someone else's."
+                when {
+                    claim -> "It will be shown to you and sent from your account. Only claim what you made."
+                    stray.claimable -> "It is deleted from this phone and cannot be recovered. It may be someone else's."
+                    else -> "This destroys another person's work. It is deleted from this phone and cannot be recovered."
                 },
             )
         },
@@ -1196,6 +1112,17 @@ private fun StrayRow(stray: Stray, onClaim: () -> Unit, onDiscard: () -> Unit) {
         },
         dismissButton = { TextButton(onClick = { confirming = null }) { Text("Cancel") } },
     )
+}
+
+/** What kind of thing it is, without saying whose. */
+private fun strayKind(commandType: String?): String = when (commandType) {
+    null -> "A recording"
+    "capture.create" -> "A written note"
+    "transcript.correct" -> "A transcript correction"
+    "claim.propose", "claim.accept", "claim.retract" -> "A decision about a claim"
+    "mission.create", "mission.transition" -> "A mission change"
+    "open_loop.answer", "open_loop.dismiss_answer" -> "A decision about a question"
+    else -> "An item"
 }
 
 /** Kept back until its owner says where it goes. */

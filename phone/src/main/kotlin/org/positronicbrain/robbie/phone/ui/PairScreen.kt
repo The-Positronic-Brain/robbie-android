@@ -172,14 +172,9 @@ fun PairScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Where the code comes from", style = MaterialTheme.typography.titleSmall)
                 Text(
-                    "On the machine running your Brain Server:",
+                    "In the web app, open the account menu and choose \"Pair a device\". " +
+                        "It shows the address and a code.",
                     style = MaterialTheme.typography.bodyMedium,
-                )
-                Text(
-                    "pnpm dev:pair",
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontFamily = FontFamily.Monospace,
-                    ),
                 )
                 Text(
                     "It works once and expires in ten minutes. This phone's key stays in its " +

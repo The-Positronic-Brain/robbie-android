@@ -296,6 +296,8 @@ class CommandSenderTest {
             val index = rows.indexOfFirst { it.clientCommandId == id }
             if (index >= 0) rows[index] = change(rows[index])
         }
+        override suspend fun setEvidence(id: String, evidenceId: String) = Unit
+        override suspend fun setListed(id: String) = Unit
     }
 
     /** A server that can be told to refuse, to fail, or to answer for only some of a batch. */

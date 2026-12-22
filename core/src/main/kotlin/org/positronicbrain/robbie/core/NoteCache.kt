@@ -78,8 +78,39 @@ data class CachedMission(
     val spaceId: String? = null,
 )
 
+/**
+ * A row of the note list as last seen, and the full text of one that was opened. Kept per
+ * account as well as per space: two people can share a space and not each other's screen.
+ */
+@Entity(tableName = "cached_note_items", primaryKeys = ["accountId", "id"])
+data class CachedNoteItem(
+    val accountId: String,
+    val id: String,
+    val spaceId: String,
+    val capturedAtEpochMs: Long,
+    /** The `NoteListItem` as it came off the wire. */
+    val json: String,
+    /** The `NoteDetail`, once it has been read. */
+    val detail: String? = null,
+)
+
 @Dao
 interface CacheDao {
+    @Upsert
+    suspend fun putNoteItems(items: List<CachedNoteItem>)
+
+    @Query("SELECT * FROM cached_note_items WHERE accountId = :accountId ORDER BY capturedAtEpochMs DESC")
+    suspend fun noteItems(accountId: String): List<CachedNoteItem>
+
+    @Query("DELETE FROM cached_note_items WHERE accountId = :accountId AND spaceId = :spaceId")
+    suspend fun deleteNoteItems(accountId: String, spaceId: String)
+
+    @Query("DELETE FROM cached_note_items WHERE spaceId NOT IN (:keep)")
+    suspend fun deleteNoteItemsOutside(keep: List<String>)
+
+    @Query("DELETE FROM cached_note_items")
+    suspend fun clearNoteItems()
+
     @Upsert
     suspend fun putNotes(notes: List<CachedNote>)
 
@@ -101,7 +132,7 @@ interface CacheDao {
     @Query("DELETE FROM cached_notes WHERE spaceId IN (:spaceIds) AND id NOT IN (:keep)")
     suspend fun pruneNotes(spaceIds: List<String>, keep: List<String>)
 
-    @Query("DELETE FROM cached_transcripts WHERE evidenceId NOT IN (SELECT id FROM cached_notes)")
+    @Query("DELETE FROM cached_transcripts WHERE evidenceId NOT IN (SELECT id FROM cached_notes UNION SELECT id FROM cached_note_items)")
     suspend fun pruneTranscripts()
 
     @Upsert
@@ -204,6 +235,58 @@ class NoteCache(
             // right: it is a cache, and the server has the real answer.
             runCatching { json.decodeFromString(AudioEvidence.serializer(), row.json) }.getOrNull()
         }
+
+    /** The first page of one space, replacing what was saved of it; opened texts are kept. */
+    suspend fun putNoteItems(account: String, spaceId: String, items: List<NoteListItem>) {
+        if (!storable(spaceId)) return
+        val details = dao.noteItems(account).mapNotNull { row -> row.detail?.let { row.id to it } }.toMap()
+        dao.deleteNoteItems(account, spaceId)
+        dao.putNoteItems(
+            items.filter { it.spaceId == spaceId }.map { note ->
+                CachedNoteItem(
+                    accountId = account,
+                    id = note.id,
+                    spaceId = spaceId,
+                    capturedAtEpochMs = epochMillisOf(note.capturedAt),
+                    json = json.encodeToString(NoteListItem.serializer(), note),
+                    detail = details[note.id],
+                )
+            },
+        )
+        dao.pruneTranscripts()
+    }
+
+    private suspend fun savedRows(account: String): List<CachedNoteItem> =
+        if (readable()) dao.noteItems(account).filter { storable(it.spaceId) } else emptyList()
+
+    suspend fun noteItems(account: String): List<NoteListItem> = savedRows(account).mapNotNull {
+        runCatching { json.decodeFromString(NoteListItem.serializer(), it.json) }.getOrNull()
+    }
+
+    /** Keep the text of a note that was read, so it can be read again without a connection. */
+    suspend fun putNoteDetail(account: String, detail: NoteDetail) {
+        if (!storable(detail.spaceId)) return
+        val row = dao.noteItems(account).firstOrNull { it.id == detail.id } ?: CachedNoteItem(
+            accountId = account,
+            id = detail.id,
+            spaceId = detail.spaceId,
+            capturedAtEpochMs = epochMillisOf(detail.capturedAt),
+            json = json.encodeToString(
+                NoteListItem.serializer(),
+                NoteListItem(
+                    id = detail.id, spaceId = detail.spaceId, kind = detail.kind, title = detail.title,
+                    titleIsAuto = detail.titleIsAuto, capturedAt = detail.capturedAt,
+                    ingestState = detail.ingestState, claims = detail.claims,
+                    preview = detail.segments.firstOrNull()?.content?.take(160),
+                ),
+            ),
+        )
+        dao.putNoteItems(listOf(row.copy(detail = json.encodeToString(NoteDetail.serializer(), detail))))
+    }
+
+    suspend fun noteDetails(account: String): Map<String, NoteDetail> = savedRows(account).mapNotNull { row ->
+        row.detail?.let { runCatching { json.decodeFromString(NoteDetail.serializer(), it) }.getOrNull() }
+    }.associateBy { it.id }
 
     suspend fun putTranscript(detail: AudioEvidenceDetail) {
         if (!storable(detail.spaceId)) return
@@ -343,6 +426,7 @@ class NoteCache(
     suspend fun keepOnly(spaceIds: Set<String>) {
         val keep = spaceIds.toList()
         dao.deleteNotesOutside(keep)
+        dao.deleteNoteItemsOutside(keep)
         dao.pruneTranscripts()
         dao.deleteMissionsOutside(keep)
         val gone = stored(NOTIFICATION_LIMIT).filter { it.spaceId != null && it.spaceId !in spaceIds }
@@ -352,6 +436,7 @@ class NoteCache(
     suspend fun clear() {
         dao.clearTranscripts()
         dao.clearNotes()
+        dao.clearNoteItems()
         dao.clearMissions()
         dao.clearNotifications()
     }

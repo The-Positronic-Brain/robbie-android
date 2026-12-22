@@ -311,6 +311,8 @@ class OpenLoopsAndMissionCommandsTest {
             val i = rows.indexOfFirst { it.clientCommandId == id }
             if (i >= 0) rows[i] = change(rows[i])
         }
+        override suspend fun setEvidence(id: String, evidenceId: String) = Unit
+        override suspend fun setListed(id: String) = Unit
     }
 
     private class FakeServer(

@@ -164,6 +164,7 @@ class RobbieApp : Application() {
                 OutboxDatabase.MIGRATION_3_4,
                 OutboxDatabase.MIGRATION_4_5,
                 OutboxDatabase.MIGRATION_5_6,
+                OutboxDatabase.MIGRATION_6_7,
             )
             .build()
     }
@@ -287,6 +288,26 @@ class RobbieApp : Application() {
         )
     }
 
+    private val notices by lazy { getSharedPreferences("robbie.notices", MODE_PRIVATE) }
+
+    /** Set after a recording was cut off by the app being stopped; kept until acknowledged. */
+    val interrupted by lazy { MutableStateFlow(notices.getString("interrupted", null)) }
+
+    private fun noteInterrupted(kept: Boolean) {
+        val words = if (kept) {
+            "A recording was interrupted. What was captured up to then is kept."
+        } else {
+            "A recording was interrupted and could not be kept."
+        }
+        notices.edit().putString("interrupted", words).apply()
+        interrupted.value = words
+    }
+
+    fun acknowledgeInterrupted() {
+        notices.edit().remove("interrupted").apply()
+        interrupted.value = null
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Channels are declared once and are cheap; doing it here means a notification posted
@@ -301,7 +322,8 @@ class RobbieApp : Application() {
         }
         // Recordings closed by a process that died before writing their row.
         scope.launch {
-            if (recordings.recover(File(filesDir, "recordings")) > 0) UploadWorker.enqueue(this@RobbieApp)
+            val filed = recordings.recover(File(filesDir, "recordings")) { kept -> noteInterrupted(kept) }
+            if (filed > 0) UploadWorker.enqueue(this@RobbieApp)
         }
     }
 }

@@ -30,11 +30,12 @@ import org.positronicbrain.robbie.phone.audio.NotePlayer
  * everywhere: from a note to the list, from the inbox to the list, and from the list out of the
  * app, which is the only place leaving is the right answer.
  *
- * Thirteen routes and no more. Every one of them is somewhere a person goes on purpose; a phone
+ * Fourteen routes and no more. Every one of them is somewhere a person goes on purpose; a phone
  * with a drawer full of screens is a phone whose front page failed.
  */
 object Routes {
     const val NOTES = "notes"
+    const val ALL_NOTES = "notes/all"
     const val NOTE = "note/{evidenceId}"
     const val INBOX = "inbox"
     const val SETTINGS = "settings"
@@ -120,6 +121,22 @@ fun RobbieNavHost(
                 onClaimStray = model::claimStray,
                 onDiscardStray = model::discardStray,
                 onDescribeRecording = onDescribeRecording,
+                onOpenAllNotes = { navController.navigate(Routes.ALL_NOTES) },
+                onDismissInterrupted = model::acknowledgeInterrupted,
+            )
+        }
+
+        composable(Routes.ALL_NOTES) {
+            LaunchedEffect(Unit) { model.openAllNotes() }
+            AllNotesScreen(
+                state = state,
+                onBack = { navController.popBackStack() },
+                onSearch = model::searchNotes,
+                onKind = model::filterNotesByKind,
+                onChooseFilter = model::chooseViewFilter,
+                onRefresh = { model.reloadNotes(pulled = true) },
+                onMore = model::loadMoreNotes,
+                onOpen = { navController.navigate(Routes.note(it)) },
             )
         }
 
@@ -133,11 +150,23 @@ fun RobbieNavHost(
             // it, and arriving from a notification loads the right one without a special case.
             LaunchedEffect(evidenceId) {
                 model.open(evidenceId)
-                onLoadPlayback(evidenceId)
+                if (!model.isWritten(evidenceId)) onLoadPlayback(evidenceId)
             }
 
             val detail = state.open
-            if (detail != null && detail.id == evidenceId) {
+            val written = state.written
+            // A row still on this phone is asked for by its own id until the server names it.
+            if (written != null && (written.id == evidenceId || state.local.any { it.rowId == evidenceId && it.item.id == written.id })) {
+                WrittenNoteScreen(
+                    note = written,
+                    claims = state.writtenClaims,
+                    onBack = {
+                        model.closeDetail()
+                        navController.popBackStack()
+                    },
+                    onOpenReview = { navController.navigate(Routes.REVIEW) },
+                )
+            } else if (detail != null && detail.id == evidenceId) {
                 TranscriptScreen(
                     detail = detail,
                     missions = state.missions,
@@ -257,7 +286,7 @@ fun RobbieNavHost(
                 layout = state.graphLayout,
                 loading = state.loadingGraph,
                 error = state.error,
-                voiceNoteIds = state.notes.map { it.id }.toSet(),
+                voiceNoteIds = graph?.nodes.orEmpty().filter { it.kind == "evidence" }.map { it.id }.toSet(),
                 doubtIds = state.review.orEmpty().filter { it.inDoubt }.map { it.id }.toSet(),
                 onBack = { navController.popBackStack() },
                 onRefresh = {
@@ -361,7 +390,7 @@ fun RobbieNavHost(
                 degraded = state.searchDegraded,
                 searching = state.searching,
                 searched = state.searched,
-                voiceNoteIds = state.notes.map { it.id }.toSet(),
+                voiceNoteIds = state.searchHits.map { it.evidenceId }.toSet(),
                 error = state.error,
                 onBack = { navController.popBackStack() },
                 onSearch = model::search,
@@ -383,7 +412,8 @@ fun RobbieNavHost(
                 onSave = model::savePreferences,
                 onRevokeDevice = model::revokeDevice,
                 onRequestNotificationPermission = onRequestNotificationPermission,
-                unsentCount = model.unsentCount(),
+                unsent = model.unsentItems(),
+                recording = recording,
                 onUnpair = {
                     onUnpaired()
                     model.unpair()

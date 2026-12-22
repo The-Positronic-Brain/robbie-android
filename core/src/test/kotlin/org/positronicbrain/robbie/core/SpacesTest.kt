@@ -638,6 +638,7 @@ class SpacesTest {
         override suspend fun clearTitle(id: String) = change(id) { it.copy(title = null) }
         override suspend fun delete(id: String) { rows.remove(id) }
         override suspend fun count(id: String) = if (id in rows) 1 else 0
+        override suspend fun setListed(id: String) = change(id) { it.copy(listed = true) }
     }
 
     private class MemoryCommands : CommandDao {
@@ -661,6 +662,8 @@ class SpacesTest {
         override suspend fun claim(id: String, accountId: String) = change(id) { it.copy(accountId = accountId) }
         override suspend fun setSpace(id: String, spaceId: String) = change(id) { it.copy(spaceId = spaceId) }
         override suspend fun delete(id: String) { rows.removeAll { it.clientCommandId == id } }
+        override suspend fun setEvidence(id: String, evidenceId: String) = change(id) { it.copy(evidenceId = evidenceId) }
+        override suspend fun setListed(id: String) = change(id) { it.copy(listed = true) }
     }
 
     private class MemoryCache : CacheDao {
@@ -694,5 +697,16 @@ class SpacesTest {
         override suspend fun unreadCount() = 0
         override suspend fun pruneNotifications(keep: Int) = Unit
         override suspend fun clearNotifications() = notifications.clear()
+        val items = mutableListOf<CachedNoteItem>()
+        override suspend fun putNoteItems(items: List<CachedNoteItem>) {
+            items.forEach { new -> this.items.removeAll { it.accountId == new.accountId && it.id == new.id } }
+            this.items += items
+        }
+        override suspend fun noteItems(accountId: String) = items.filter { it.accountId == accountId }
+        override suspend fun deleteNoteItems(accountId: String, spaceId: String) {
+            items.removeAll { it.accountId == accountId && it.spaceId == spaceId }
+        }
+        override suspend fun deleteNoteItemsOutside(keep: List<String>) { items.removeAll { it.spaceId !in keep } }
+        override suspend fun clearNoteItems() = items.clear()
     }
 }

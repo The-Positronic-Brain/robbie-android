@@ -10,7 +10,10 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -96,6 +99,13 @@ class MainActivity : ComponentActivity() {
                     },
                 )
                 val state by model.state.collectAsState()
+                DisposableEffect(model) {
+                    val resumed = LifecycleEventObserver { _, event ->
+                        if (event == Lifecycle.Event.ON_RESUME) model.onResume()
+                    }
+                    lifecycle.addObserver(resumed)
+                    onDispose { lifecycle.removeObserver(resumed) }
+                }
                 val recorder by app.capture.state.collectAsState()
                 // Starting counts: the button already shows Stop, which is what a tap then does.
                 val recording = recorder.phase == CapturePhase.STARTING ||

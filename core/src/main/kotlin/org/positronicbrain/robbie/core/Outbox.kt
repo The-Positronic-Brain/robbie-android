@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.core
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -56,6 +57,8 @@ data class OutboxNote(
     val evidenceId: String? = null,
     /** Whose it is. Null only for rows written before accounts were recorded. */
     val accountId: String? = null,
+    /** The server's note list has shown it, so this row no longer has to stand in for it. */
+    @ColumnInfo(defaultValue = "0") val listed: Boolean = false,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -105,6 +108,9 @@ interface OutboxDao {
     )
     suspend fun markSent(id: String, evidenceId: String)
 
+    @Query("UPDATE outbox_notes SET listed = 1 WHERE id = :id")
+    suspend fun setListed(id: String)
+
     @Query(
         "UPDATE outbox_notes SET state = :state, attempts = attempts + 1, lastError = :error " +
             "WHERE id = :id",
@@ -139,8 +145,9 @@ interface OutboxDao {
         CachedTranscript::class,
         CachedMission::class,
         CachedNotification::class,
+        CachedNoteItem::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 abstract class OutboxDatabase : RoomDatabase() {
@@ -270,6 +277,25 @@ abstract class OutboxDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `outbox_notes` ADD COLUMN `accountId` TEXT")
                 db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `accountId` TEXT")
                 db.execSQL("ALTER TABLE `cached_missions` ADD COLUMN `spaceId` TEXT")
+            }
+        }
+
+        /**
+         * All notes: what stands in for a sent note until the server lists it, and the saved
+         * note list. What was already sent has long been listed.
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `outbox_notes` ADD COLUMN `listed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `listed` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `evidenceId` TEXT")
+                db.execSQL("UPDATE `outbox_notes` SET `listed` = 1 WHERE `state` = 'sent'")
+                db.execSQL("UPDATE `pending_commands` SET `listed` = 1 WHERE `state` = 'sent'")
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `cached_note_items` (`accountId` TEXT NOT NULL, " +
+                        "`id` TEXT NOT NULL, `spaceId` TEXT NOT NULL, `capturedAtEpochMs` INTEGER NOT NULL, " +
+                        "`json` TEXT NOT NULL, `detail` TEXT, PRIMARY KEY(`accountId`, `id`))",
+                )
             }
         }
     }

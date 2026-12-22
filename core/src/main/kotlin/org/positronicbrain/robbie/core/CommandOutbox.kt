@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.core
 
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Entity
 import androidx.room.Insert
@@ -58,6 +59,10 @@ data class PendingCommand(
     val followUpState: String? = null,
     /** Whose it is. Null only for rows written before accounts were recorded. */
     val accountId: String? = null,
+    /** For a typed note: the server has listed it. */
+    @ColumnInfo(defaultValue = "0") val listed: Boolean = false,
+    /** The evidence the server made of it. */
+    val evidenceId: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -121,6 +126,12 @@ interface CommandDao {
 
     @Query("UPDATE pending_commands SET state = 'sent', lastError = NULL WHERE clientCommandId = :id")
     suspend fun markSent(id: String)
+
+    @Query("UPDATE pending_commands SET evidenceId = :evidenceId WHERE clientCommandId = :id")
+    suspend fun setEvidence(id: String, evidenceId: String)
+
+    @Query("UPDATE pending_commands SET listed = 1 WHERE clientCommandId = :id")
+    suspend fun setListed(id: String)
 
     @Query(
         "UPDATE pending_commands SET state = 'refused', attempts = attempts + 1, " +

@@ -2,6 +2,11 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.snippetParts
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -193,7 +198,7 @@ private fun HitCard(hit: SearchHit, opens: Boolean, onOpen: () -> Unit) {
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            citation.snippet.trim(),
+                            highlighted(citation.snippet.trim()),
                             style = MaterialTheme.typography.bodyMedium,
                             maxLines = 4,
                             overflow = TextOverflow.Ellipsis,
@@ -222,4 +227,15 @@ internal fun sourceLabel(sourceType: String?): String = when (sourceType) {
     "connector" -> "from a connector"
     "model" -> "written by a model"
     else -> "source unknown"
+}
+
+/** The server's highlights as emphasis; everything else exactly as it was written. */
+private fun highlighted(snippet: String) = buildAnnotatedString {
+    snippetParts(snippet).forEach { part ->
+        if (part.matched) {
+            withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(part.text) }
+        } else {
+            append(part.text)
+        }
+    }
 }

@@ -252,6 +252,7 @@ class UploaderTest {
         override suspend fun clearTitle(id: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
         override suspend fun count(id: String): Int = rows.count { it.id == id }
+        override suspend fun setListed(id: String) = Unit
     }
 }
 

@@ -745,3 +745,64 @@ fun graphEdgeCaption(edge: GraphEdge, outgoing: Boolean): String {
         else -> "$name ($detail)"
     }
 }
+
+// --- All notes: every live piece of evidence a person captured, spoken or written ---------------
+
+const val NOTE_KIND_AUDIO = "audio"
+const val NOTE_KIND_TEXT = "text"
+
+@Serializable
+data class NoteClaimCounts(
+    val proposed: Int = 0,
+    val accepted: Int = 0,
+    @SerialName("in_doubt") val inDoubt: Int = 0,
+)
+
+@Serializable
+data class NoteListItem(
+    val id: String,
+    @SerialName("space_id") val spaceId: String,
+    val kind: String,
+    @SerialName("source_type") val sourceType: String? = null,
+    val title: String? = null,
+    @SerialName("title_is_auto") val titleIsAuto: Boolean = false,
+    val preview: String? = null,
+    @SerialName("captured_at") val capturedAt: String,
+    @SerialName("created_at") val createdAt: String? = null,
+    @SerialName("ingest_state") val ingestState: String = "available",
+    @SerialName("duration_ms") val durationMs: Long? = null,
+    @SerialName("mission_id") val missionId: String? = null,
+    @SerialName("transcript_edited_at") val transcriptEditedAt: String? = null,
+    val claims: NoteClaimCounts = NoteClaimCounts(),
+)
+
+@Serializable
+data class NoteList(
+    val items: List<NoteListItem> = emptyList(),
+    @SerialName("next_cursor") val nextCursor: String? = null,
+    /** Every match of the filters, not just this page. */
+    val total: Int = 0,
+)
+
+@Serializable
+data class NoteSegment(
+    val id: String,
+    val ordinal: Int = 0,
+    val content: String,
+    @SerialName("heading_path") val headingPath: List<String>? = null,
+    val speaker: String? = null,
+)
+
+/** `GET /v1/notes/{id}`: the list item's fields, flat, and the segments. */
+@Serializable
+data class NoteDetail(
+    val id: String,
+    @SerialName("space_id") val spaceId: String,
+    val kind: String = NOTE_KIND_TEXT,
+    val title: String? = null,
+    @SerialName("title_is_auto") val titleIsAuto: Boolean = false,
+    @SerialName("captured_at") val capturedAt: String,
+    @SerialName("ingest_state") val ingestState: String = "available",
+    val claims: NoteClaimCounts = NoteClaimCounts(),
+    val segments: List<NoteSegment> = emptyList(),
+)

@@ -1,5 +1,8 @@
 package org.positronicbrain.robbie.phone.ui
 
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import android.os.SystemClock
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import java.io.File
@@ -44,6 +47,28 @@ import org.positronicbrain.robbie.core.Notification
 import org.positronicbrain.robbie.core.OutboxDao
 import org.positronicbrain.robbie.core.OutboxNote
 import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.GraphNode
+import org.positronicbrain.robbie.core.LocalNote
+import org.positronicbrain.robbie.core.NOTE_KIND_TEXT
+import org.positronicbrain.robbie.core.NoteDetail
+import org.positronicbrain.robbie.core.NoteListItem
+import org.positronicbrain.robbie.core.NotesPage
+import org.positronicbrain.robbie.core.NotesQuery
+import org.positronicbrain.robbie.core.NotesSource
+import org.positronicbrain.robbie.core.Throttle
+import org.positronicbrain.robbie.core.Unsent
+import org.positronicbrain.robbie.core.asDetail
+import org.positronicbrain.robbie.core.asNote
+import org.positronicbrain.robbie.core.asVoiceNote
+import org.positronicbrain.robbie.core.claimsOn
+import org.positronicbrain.robbie.core.confirmListed
+import org.positronicbrain.robbie.core.firstPage
+import org.positronicbrain.robbie.core.localNotes
+import org.positronicbrain.robbie.core.newestNotesFirst
+import org.positronicbrain.robbie.core.nextPage
+import org.positronicbrain.robbie.core.offlinePage
+import org.positronicbrain.robbie.core.sentIds
+import org.positronicbrain.robbie.core.unsent
 import org.positronicbrain.robbie.core.ReviewClaim
 import org.positronicbrain.robbie.core.Stray
 import org.positronicbrain.robbie.core.TranscriptEdit
@@ -58,6 +83,8 @@ import org.positronicbrain.robbie.phone.RobbieApp
 import org.positronicbrain.robbie.phone.sync.InboxWorker
 import org.positronicbrain.robbie.phone.sync.UploadWorker
 
+private const val RESUME_REFRESH_MS = 60_000L
+private const val SEARCH_DEBOUNCE_MS = 300L
 private const val NOWHERE_TO_WRITE = "You can only read your spaces, so there is nowhere to save this."
 
 data class NotesState(
@@ -76,7 +103,21 @@ data class NotesState(
     val strays: List<Stray> = emptyList(),
     /** Decisions waiting for a network: corrections and citations (§17.3). */
     val queuedCommands: List<PendingCommand> = emptyList(),
-    val notes: List<AudioEvidence> = emptyList(),
+    /** The first page of each space, voice and written, newest first. */
+    val notes: List<NoteListItem> = emptyList(),
+    /** How many each space holds in all. */
+    val noteTotals: Map<String, Int> = emptyMap(),
+    /** OLD_SERVER when written notes cannot be listed. */
+    val notesSource: NotesSource = NotesSource.SERVER,
+    /** What this phone made and the list has not shown yet. */
+    val local: List<LocalNote> = emptyList(),
+    /** The server has answered, or accepted something, since this screen opened. */
+    val reached: Boolean = false,
+    val allNotes: AllNotes = AllNotes(),
+    /** The written note that is open, and what the brain holds that rests on it. */
+    val written: NoteDetail? = null,
+    val writtenClaims: List<GraphNode> = emptyList(),
+    val interrupted: String? = null,
     val open: AudioEvidenceDetail? = null,
     /** Set while a note is being fetched and there was nothing cached to show meanwhile. */
     val openingNote: Boolean = false,
@@ -149,6 +190,18 @@ data class NotesState(
     val fromCache: Boolean = false,
 )
 
+/** The "All notes" screen. Kept here so filters and pages survive opening a note. */
+data class AllNotes(
+    val text: String = "",
+    val kind: String? = null,
+    val page: NotesPage = NotesPage(),
+    val opened: Boolean = false,
+    val loading: Boolean = false,
+    val loadingMore: Boolean = false,
+    val refreshing: Boolean = false,
+    val moreFailed: Boolean = false,
+)
+
 /**
  * The state behind every screen.
  *
@@ -168,13 +221,33 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     private var allQueued: List<OutboxNote> = emptyList()
     private var allCommands: List<PendingCommand> = emptyList()
 
+    private var sentRecordings: Set<String>? = null
+    private var sentCommands: Set<String>? = null
+    private val resumeRefresh = Throttle(RESUME_REFRESH_MS)
+    private var notesRequest = 0
+    private var notesDebounce: Job? = null
+
     init {
         _state.value = _state.value.copy(paired = app.credentials.load() != null)
         viewModelScope.launch {
-            dao.watchAll().collect { allQueued = it; publishQueues() }
+            dao.watchAll().collect {
+                allQueued = it
+                publishQueues()
+                val sent = sentIds(it, emptyList())
+                val contact = sentRecordings?.let { before -> (sent - before).isNotEmpty() } == true
+                sentRecordings = sent
+                if (contact) serverAccepted()
+            }
         }
         viewModelScope.launch {
-            commands.watchAll().collect { allCommands = it; publishQueues() }
+            commands.watchAll().collect {
+                allCommands = it
+                publishQueues()
+                val sent = sentIds(emptyList(), it)
+                val contact = sentCommands?.let { before -> (sent - before).isNotEmpty() } == true
+                sentCommands = sent
+                if (contact) serverAccepted()
+            }
         }
         viewModelScope.launch {
             app.accounts.book.collect { book ->
@@ -184,12 +257,29 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             }
         }
         viewModelScope.launch { app.watchArrivals.collect { loadWatchNotes() } }
+        viewModelScope.launch { app.interrupted.collect { _state.value = _state.value.copy(interrupted = it) } }
         // What this phone already knows, before any network call — §17.1. A cold start with no
         // signal used to show an empty list, which is indistinguishable from having no notes.
         val started = pairing
         if (_state.value.paired) viewModelScope.launch { showCached(started) }
+        resumeRefresh.due(SystemClock.elapsedRealtime())
         refresh()
     }
+
+    /** An upload that went through is contact with the server, and the list has moved. */
+    private fun serverAccepted() {
+        _state.value = _state.value.copy(reached = true, error = null)
+        refresh()
+    }
+
+    /** Coming back to the app: membership and lists may have changed meanwhile. */
+    fun onResume() {
+        if (_state.value.paired && resumeRefresh.due(SystemClock.elapsedRealtime())) refresh()
+    }
+
+    fun acknowledgeInterrupted() = app.acknowledgeInterrupted()
+
+    fun unsentItems(): Unsent = unsent(_state.value.queued, _state.value.queuedCommands)
 
     private fun publishQueues() {
         val state = _state.value
@@ -199,6 +289,12 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             queued = allQueued.filter { book.showsRow(it.accountId, device) },
             queuedCommands = allCommands.filter { book.showsRow(it.accountId, device) },
             strays = app.accountSync.strays(allQueued, allCommands, device),
+            local = localNotes(
+                allQueued.filter { book.showsRow(it.accountId, device) },
+                allCommands.filter { book.showsRow(it.accountId, device) },
+            ).filter { note ->
+                note.item.spaceId.isEmpty() || book.current == null || book.spaces.any { it.id == note.item.spaceId }
+            },
         )
     }
 
@@ -264,6 +360,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             destination = book.destination,
             viewFilter = book.viewFilter,
             notes = state.notes.filter { seen(it.spaceId) },
+            noteTotals = state.noteTotals.filterKeys { seen(it) },
+            allNotes = state.allNotes.copy(
+                page = state.allNotes.page.copy(items = state.allNotes.page.items.filter { seen(it.spaceId) }),
+            ),
+            written = state.written?.takeIf { seen(it.spaceId) },
             missions = state.missions.filter { seen(it.spaceId) },
             allMissions = state.allMissions?.filter { seen(it.spaceId) },
             review = state.review?.filter { seen(it.spaceId) },
@@ -281,7 +382,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     fun chooseDestination(spaceId: String) = app.accounts.chooseDestination(spaceId)
 
-    fun chooseViewFilter(spaceId: String?) = app.accounts.chooseViewFilter(spaceId)
+    fun chooseViewFilter(spaceId: String?) {
+        app.accounts.chooseViewFilter(spaceId)
+        if (_state.value.allNotes.opened) reloadNotes()
+    }
 
     private fun targetNow(): CaptureTarget? = app.accounts.captureTarget(app.credentials.load()?.deviceId)
 
@@ -289,11 +393,6 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     fun captureTarget(): CaptureTarget? = targetNow().also {
         if (it == null) _state.value = _state.value.copy(error = NOWHERE_TO_WRITE)
     }
-
-    /** What is still to be sent, for the warning before unpairing. */
-    fun unsentCount(): Int =
-        _state.value.queued.count { it.state != OutboxNote.STATE_SENT } +
-            _state.value.queuedCommands.count { it.state != PendingCommand.STATE_SENT }
 
     /** What a request was scoped to, so its answer can be checked against what is true now. */
     private data class Scope(val ids: List<String>, val version: Long)
@@ -307,31 +406,52 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
     /** False once the pairing or the membership has moved on: such an answer is not shown. */
     private fun current(started: Long, scope: Scope): Boolean = app.holds(started, scope.version)
 
+    private data class HomeNotes(
+        val items: List<NoteListItem>,
+        val totals: Map<String, Int>,
+        val source: NotesSource,
+    )
+
     /**
      * Each space's own latest page, so narrowing to a quiet space does not show it empty just
-     * because a busy one filled the page.
+     * because a busy one filled the page. Saved for offline reading.
      */
-    private suspend fun listNotes(client: BrainClient, spaces: List<String>): List<Pair<String, List<AudioEvidence>>> =
-        spaces.map { it to client.listVoiceNotes(listOf(it)).items }
-
-    private suspend fun cacheNotes(
-        started: Long,
-        scope: Scope,
-        listed: List<Pair<String, List<AudioEvidence>>>,
-    ) {
-        listed.forEach { (space, items) ->
-            app.cacheIfCurrent(started, scope.version) { app.cache.putNotes(listOf(space), items) }
+    private suspend fun homeNotes(client: BrainClient, started: Long, scope: Scope): HomeNotes {
+        val pages = scope.ids.associateWith { client.firstPage(NotesQuery(listOf(it))) }
+        val account = app.accounts.current
+        if (account != null) {
+            pages.forEach { (space, page) ->
+                app.cacheIfCurrent(started, scope.version) { app.cache.putNoteItems(account, space, page.items) }
+            }
         }
+        return HomeNotes(
+            pages.values.flatMap { it.items }.newestNotesFirst(),
+            pages.mapValues { it.value.total },
+            pages.values.firstOrNull { it.source == NotesSource.OLD_SERVER }?.source ?: NotesSource.SERVER,
+        )
     }
 
-    private fun newestFirst(listed: List<Pair<String, List<AudioEvidence>>>): List<AudioEvidence> =
-        listed.flatMap { it.second }.sortedByDescending {
-            runCatching { java.time.Instant.parse(it.occurredAt ?: it.createdAt) }.getOrNull()
-        }
+    /** Shown first, then the rows that were standing in step back: never a moment without. */
+    private suspend fun showHomeNotes(home: HomeNotes) {
+        _state.value = _state.value.copy(
+            notes = home.items,
+            noteTotals = home.totals,
+            notesSource = home.source,
+            fromCache = false,
+            reached = true,
+        )
+        confirmListed(dao, commands, home.items)
+    }
+
+    /** What was saved of the note list, or the voice list an earlier version saved. */
+    private suspend fun savedNotes(): List<NoteListItem> {
+        val saved = app.accounts.current?.let { app.cache.noteItems(it) }.orEmpty()
+        return saved.ifEmpty { app.cache.notes().map { it.asNote() } }.newestNotesFirst()
+    }
 
     /** Fill the screen from the local cache. Returns false when there is nothing remembered. */
     private suspend fun showCached(started: Long): Boolean {
-        val notes = app.cache.notes()
+        val notes = savedNotes()
         val missions = app.cache.missions()
         val notifications = app.cache.notifications()
         val unreadCount = app.cache.unreadCount()
@@ -339,6 +459,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             (notes.isEmpty() && missions.isEmpty() && notifications.isEmpty())) return false
         _state.value = _state.value.copy(
             notes = if (notes.isEmpty()) _state.value.notes else notes,
+            noteTotals = if (notes.isEmpty()) {
+                _state.value.noteTotals
+            } else {
+                notes.groupingBy { it.spaceId }.eachCount()
+            },
             missions = if (missions.isEmpty()) _state.value.missions else missions,
             notifications = if (notifications.isEmpty()) {
                 _state.value.notifications
@@ -349,6 +474,134 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             fromCache = true,
         )
         return true
+    }
+
+    // --- All notes ----------------------------------------------------------------------------
+
+    fun openAllNotes() {
+        if (!_state.value.allNotes.opened) reloadNotes()
+    }
+
+    fun searchNotes(text: String) {
+        changeAll { it.copy(text = text) }
+        notesDebounce?.cancel()
+        notesDebounce = viewModelScope.launch {
+            delay(SEARCH_DEBOUNCE_MS)
+            reloadNotes()
+        }
+    }
+
+    fun filterNotesByKind(kind: String?) {
+        changeAll { it.copy(kind = kind) }
+        reloadNotes()
+    }
+
+    private fun changeAll(change: (AllNotes) -> AllNotes) {
+        _state.value = _state.value.copy(allNotes = change(_state.value.allNotes))
+    }
+
+    private fun notesQuery(spaces: List<String>): NotesQuery {
+        val all = _state.value.allNotes
+        val filter = app.accounts.book.value.viewFilter
+        return NotesQuery(spaces.filter { filter == null || it == filter }, all.kind, all.text)
+    }
+
+    fun reloadNotes(pulled: Boolean = false) {
+        val started = pairing
+        val request = ++notesRequest
+        changeAll {
+            it.copy(opened = true, loading = !pulled, refreshing = pulled, loadingMore = false, moreFailed = false)
+        }
+        viewModelScope.launch {
+            var version: Long? = null
+            val page = try {
+                val client = app.client() ?: return@launch
+                val scope = syncedSpaces(client, started) ?: return@launch
+                version = scope.version
+                val query = notesQuery(scope.ids)
+                if (query.spaceIds.isEmpty()) NotesPage() else client.firstPage(query)
+            } catch (error: Exception) {
+                val details = app.accounts.current?.let { app.cache.noteDetails(it) }.orEmpty()
+                offlinePage(savedNotes(), notesQuery(app.accounts.book.value.spaces.map { it.id })) { note ->
+                    details[note.id]?.segments.orEmpty().joinToString("\n") { it.content }
+                }
+            }
+            // A newer search, another pairing or a changed membership: this answer is nobody's.
+            if (request != notesRequest || !app.holds(started, version)) return@launch
+            changeAll { it.copy(page = page, loading = false, refreshing = false) }
+            confirmListed(dao, commands, page.items)
+        }
+    }
+
+    fun loadMoreNotes() {
+        val all = _state.value.allNotes
+        if (all.loading || all.loadingMore || all.page.nextCursor == null) return
+        val started = pairing
+        val request = notesRequest
+        val version = app.accounts.version
+        val client = app.client() ?: return
+        changeAll { it.copy(loadingMore = true, moreFailed = false) }
+        viewModelScope.launch {
+            val spaces = app.accounts.book.value.spaces.map { it.id }
+            val next = runCatching { client.nextPage(notesQuery(spaces), all.page) }.getOrNull()
+            if (request != notesRequest || !app.holds(started, version)) return@launch
+            changeAll {
+                it.copy(page = next ?: it.page, loadingMore = false, moreFailed = next == null)
+            }
+        }
+    }
+
+    // --- A written note -----------------------------------------------------------------------
+
+    private fun knownNote(id: String): NoteListItem? =
+        (_state.value.allNotes.page.items + _state.value.notes).firstOrNull { it.id == id }
+            ?: _state.value.local.firstOrNull { it.item.id == id || it.rowId == id }?.item
+
+    fun isWritten(id: String): Boolean = knownNote(id)?.kind == NOTE_KIND_TEXT
+
+    private fun openWritten(id: String) {
+        val started = pairing
+        viewModelScope.launch {
+            val own = _state.value.local.firstOrNull { it.item.id == id || it.rowId == id }
+                ?.takeIf { it.item.kind == NOTE_KIND_TEXT }
+            val account = app.accounts.current
+            val saved = account?.let { app.cache.noteDetails(it)[id] }
+            val shown = saved ?: own?.asDetail()
+            if (started != pairing) return@launch
+            _state.value = _state.value.copy(
+                written = shown, writtenClaims = emptyList(), open = null, openingNote = shown == null,
+            )
+            val client = app.client()
+            val version = app.accounts.version
+            if (client == null || (own != null && !own.sent)) {
+                _state.value = _state.value.copy(openingNote = false)
+                return@launch
+            }
+            runCatching { client.note(id) }
+                .onSuccess { detail ->
+                    if (!app.holds(started, version)) return@onSuccess
+                    account?.let { app.cacheIfCurrent(started, version) { app.cache.putNoteDetail(it, detail) } }
+                    _state.value = _state.value.copy(written = detail, openingNote = false, error = null)
+                    val claims = runCatching { client.beliefGraph(listOf(detail.spaceId), 500).claimsOn(detail.id) }
+                    if (app.holds(started, version) && _state.value.written?.id == detail.id) {
+                        _state.value = _state.value.copy(writtenClaims = claims.getOrDefault(emptyList()))
+                    }
+                }
+                .onFailure {
+                    if (started != pairing) return@onFailure
+                    // Deleted before it was ever listed: nothing to stand in for any more.
+                    if (it is BrainError && it.status == 404 && own != null) commands.setListed(own.rowId)
+                    _state.value = _state.value.copy(
+                        openingNote = false,
+                        error = if (shown == null) {
+                            "This note has not been opened on this phone before, so there is " +
+                                "nothing to show without a connection."
+                        } else {
+                            _state.value.error
+                        },
+                    )
+                }
+        }
     }
 
     private suspend fun cacheIfCurrent(started: Long, write: suspend () -> Unit) =
@@ -441,7 +694,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 val spaces = scope.ids
                 if (spaces.isEmpty()) return@launch
                 loadWatchNotes()
-                val listed = listNotes(client, spaces)
+                val home = homeNotes(client, started, scope)
                 // Best-effort. Without missions a line still cannot be cited anywhere, but the
                 // notes themselves are the reason this screen exists.
                 val missions = runCatching { client.listMissions(spaces).items }.getOrDefault(
@@ -450,7 +703,6 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 if (started != pairing) return@launch
                 // §17.1 — remembered so the next launch, or the next tunnel, has something to
                 // show and something to correct.
-                cacheNotes(started, scope, listed)
                 app.cacheIfCurrent(started, scope.version) { app.cache.putMissions(missions) }
                 if (started != pairing) return@launch
                 // Access changed while this was in flight: ask again rather than show it.
@@ -461,11 +713,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
                 _state.value = _state.value.copy(
                     paired = true,
-                    notes = newestFirst(listed),
                     missions = missions,
-                    fromCache = false,
                     error = null,
                 )
+                showHomeNotes(home)
 
                 loadInbox()
                 // The home screen counts what needs the person, so the review queue is read with
@@ -487,6 +738,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 if (started != pairing) return@launch
                 showCached(started)
                 if (started != pairing) return@launch
+                _state.value = _state.value.copy(reached = false)
                 // Offline is the normal case, not an error worth shouting about: the queue is
                 // still visible and still growing.
                 _state.value = _state.value.copy(
@@ -537,10 +789,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             runCatching {
                 val client = app.client() ?: return@runCatching
                 val scope = syncedSpaces(client, started) ?: return@runCatching
-                val listed = listNotes(client, scope.ids)
-                cacheNotes(started, scope, listed)
-                if (!current(started, scope)) return@runCatching
-                _state.value = _state.value.copy(notes = newestFirst(listed), fromCache = false)
+                val home = homeNotes(client, started, scope)
+                if (current(started, scope)) showHomeNotes(home)
             }
         }
     }
@@ -690,9 +940,14 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * When both answer, the server wins. When only the cache does, the screen says so.
      */
     fun open(evidenceId: String) {
+        if (isWritten(evidenceId)) {
+            openWritten(evidenceId)
+            return
+        }
         val started = pairing
+        _state.value = _state.value.copy(written = null)
         viewModelScope.launch {
-            val note = _state.value.notes.firstOrNull { it.id == evidenceId }
+            val note = knownNote(evidenceId)?.asVoiceNote()
             val cached = app.cache.transcript(evidenceId)
             if (started != pairing) return@launch
             if (cached != null && note != null) {
@@ -720,6 +975,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 }
                 .onFailure {
                     if (started != pairing) return@onFailure
+                    // Not a recording: something written, reached from a link that did not say.
+                    if (it is BrainError && it.status == 404 && note == null) {
+                        openWritten(evidenceId)
+                        return@onFailure
+                    }
                     // Offline with nothing remembered is the only case worth reporting: a note
                     // this phone has opened before is on the screen already.
                     _state.value = _state.value.copy(
@@ -753,7 +1013,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         )
 
     fun closeDetail() {
-        _state.value = _state.value.copy(open = null, openingNote = false)
+        _state.value = _state.value.copy(open = null, written = null, openingNote = false)
     }
 
     /**
