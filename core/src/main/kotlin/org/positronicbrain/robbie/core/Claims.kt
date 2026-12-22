@@ -68,6 +68,10 @@ const val UNREACHED_TRIES = 15
 
 enum class Asked { DONE, NOT_YET, UNREACHED }
 
+/** A refusal is an answer. "Busy" and "too slow" (408, 429, 5xx) are not, any more than silence. */
+fun askedWithout(error: Throwable): Asked =
+    if (error is BrainError && !error.retryable) Asked.NOT_YET else Asked.UNREACHED
+
 /**
  * Ask after each wait, until there is nothing more to ask or the waits run out. A question that
  * never reached the server uses up none of them: it is put again after the longest wait, at most

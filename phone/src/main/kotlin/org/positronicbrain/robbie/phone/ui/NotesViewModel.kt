@@ -1,6 +1,7 @@
 package org.positronicbrain.robbie.phone.ui
 
 import org.positronicbrain.robbie.core.Asked
+import org.positronicbrain.robbie.core.askedWithout
 import org.positronicbrain.robbie.core.claimAnswers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -724,7 +725,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         val client = app.client() ?: return Asked.UNREACHED
         val detail = runCatching { client.note(id) }.getOrElse {
             if (it is kotlinx.coroutines.CancellationException) throw it
-            return if (it is BrainError && it.status in 400..499) Asked.NOT_YET else Asked.UNREACHED
+            return askedWithout(it)
         }
         if (!app.holds(started, version)) return Asked.DONE
         val account = app.accounts.current

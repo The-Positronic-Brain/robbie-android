@@ -169,6 +169,14 @@ class ClaimsTest {
     }
 
     @Test
+    fun `a busy server has not answered, a refusal has`() {
+        fun failed(status: Int) = askedWithout(BrainError(ProblemDetails(title = "no", status = status)))
+        listOf(0, 408, 429, 500, 503).forEach { assertEquals(Asked.UNREACHED, failed(it)) }
+        listOf(400, 403, 404).forEach { assertEquals(Asked.NOT_YET, failed(it)) }
+        assertEquals(Asked.UNREACHED, askedWithout(java.io.IOException("reset")))
+    }
+
+    @Test
     fun `questions that never reached the server use up no waits, and are bounded`() = runBlocking {
         val waited = mutableListOf<Long>()
         val answers = ArrayDeque(List(6) { Asked.UNREACHED } + listOf(Asked.NOT_YET, Asked.DONE))
