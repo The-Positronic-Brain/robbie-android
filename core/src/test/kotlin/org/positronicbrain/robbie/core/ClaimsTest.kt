@@ -124,4 +124,47 @@ class ClaimsTest {
         requests.next()
         assertFalse(requests.isCurrent(second))
     }
+
+    private val superseded = ProblemDetails(
+        status = 400,
+        detail = "A 'superseded' claim cannot be accepted. Propose a new claim instead",
+    )
+
+    @Test
+    fun `a replaced proposal is explained and named by its words`() {
+        val reason = refusalReason("claim.accept", superseded, versionSent = true)
+        assertEquals(PROPOSAL_REPLACED, reason)
+        val refused = claim().acceptCommand().copy(state = PendingCommand.STATE_REFUSED, refusedReason = reason)
+        assertEquals(RefusedAccept("Ines moves to Porto", PROPOSAL_REPLACED), refusedAccept(refused, emptyList()))
+
+        val newer = json.decodeFromString<ReviewClaim>(
+            """{"id":"c2","space_id":"s1","statement":"Ines stays","review_state":"proposed",
+               "created_at":"2026-01-01T00:00:00Z","replaces":[{"claim_id":"c1","statement":"Ines moves to Porto"}]}""",
+        )
+        assertEquals(NEWER_PROPOSAL_WAITING, refusedAccept(refused, listOf(newer)).reason)
+        // Queued by an older build, which kept no words: the newer one still names it.
+        assertEquals("Ines moves to Porto", refusedAccept(refused.copy(subject = null), listOf(newer)).title)
+        assertEquals("A claim you accepted", refusedAccept(refused.copy(subject = null), null).title)
+    }
+
+    @Test
+    fun `a refusal counts as an answer about claims, a waiting command does not`() {
+        val waiting = claim().acceptCommand()
+        assertTrue(claimAnswers(listOf(waiting)).isEmpty())
+        val refused = waiting.copy(state = PendingCommand.STATE_REFUSED)
+        assertEquals(setOf(waiting.clientCommandId), claimAnswers(listOf(refused)))
+    }
+
+    @Test
+    fun `a note being processed is asked about with growing waits and then left`() = runBlocking {
+        val waited = mutableListOf<Long>()
+        var asked = 0
+        askAgain(pause = { waited += it }) { asked += 1; false }
+        assertEquals(PROCESSING_WAITS_MS, waited)
+        assertEquals(4, asked)
+
+        waited.clear()
+        askAgain(pause = { waited += it }) { true }
+        assertEquals(listOf(5_000L), waited)
+    }
 }

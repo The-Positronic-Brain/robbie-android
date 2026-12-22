@@ -149,7 +149,7 @@ interface OutboxDao {
         CachedNotification::class,
         CachedNoteItem::class,
     ],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class OutboxDatabase : RoomDatabase() {
@@ -336,6 +336,12 @@ abstract class OutboxDatabase : RoomDatabase() {
                 previews.forEach {
                     db.execSQL("UPDATE `cached_note_items` SET `json` = ? WHERE `accountId` = ? AND `id` = ?", it)
                 }
+            }
+        }
+
+        val MIGRATION_9_10 = object : Migration(9, 10) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `pending_commands` ADD COLUMN `subject` TEXT")
             }
         }
     }

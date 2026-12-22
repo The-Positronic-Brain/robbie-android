@@ -2,6 +2,13 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.askAgain
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.Lifecycle
+import androidx.compose.ui.platform.LocalLifecycleOwner
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -39,7 +46,16 @@ fun WrittenNoteScreen(
     snackbar: SnackbarHostState,
     /** The note's missions; nothing where they cannot be offered. */
     missions: @Composable () -> Unit,
+    /** Asks the server about a note it is still processing; true when done asking. */
+    onCheckProcessed: suspend () -> Boolean = { true },
 ) {
+    val check by rememberUpdatedState(onCheckProcessed)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val processing = note.segments.isEmpty()
+    // Only while the note is open and the app is in front; a few times, then it stops.
+    LaunchedEffect(note.id, processing, lifecycle) {
+        if (processing) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { askAgain { check() } }
+    }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },

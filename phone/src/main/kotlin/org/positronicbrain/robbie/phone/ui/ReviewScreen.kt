@@ -2,6 +2,16 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.refusedAccept
+import org.positronicbrain.robbie.core.NEWER_PROPOSAL_WAITING
+import org.positronicbrain.robbie.core.PROPOSAL_REPLACED
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.DisposableEffect
+import android.os.Looper
+import android.os.Handler
+import android.net.Network
+import android.net.ConnectivityManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -78,6 +88,7 @@ fun ReviewScreen(
     onDismissMessage: () -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
+    WhenNetworkReturns(onRefresh)
 
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(message) {
@@ -109,7 +120,7 @@ fun ReviewScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(bottom = 32.dp),
             ) {
-                item {
+                item(key = "intro") {
                     Text(
                         "Agents propose; you decide. Nothing here is believed until you accept " +
                             "it, and nothing stops being believed until you say so.",
@@ -119,17 +130,23 @@ fun ReviewScreen(
                     )
                 }
 
-                error?.let { item { ErrorBanner(it) } }
+                error?.let { words ->
+                    // A newer proposal may only be known once the queue has been read again.
+                    val replaced = words == PROPOSAL_REPLACED && queuedCommands.any {
+                        it.refusedReason == words && refusedAccept(it, claims).reason == NEWER_PROPOSAL_WAITING
+                    }
+                    item(key = "error") { ErrorBanner(if (replaced) NEWER_PROPOSAL_WAITING else words) }
+                }
 
                 if (claims == null && loading) {
-                    item {
+                    item(key = "loading") {
                         androidx.compose.foundation.layout.Box(
                             Modifier.fillMaxWidth().padding(48.dp),
                             contentAlignment = androidx.compose.ui.Alignment.Center,
                         ) { androidx.compose.material3.CircularProgressIndicator() }
                     }
                 } else if (claims == null) {
-                    item {
+                    item(key = "unloaded") {
                         KindEmptyState(
                             NodeShape.ROUNDED_SQUARE, graphColors.claim, R.drawable.ic_lucide_quote,
                             title = "The review queue is not loaded",
@@ -140,7 +157,7 @@ fun ReviewScreen(
                 }
 
                 if (claims != null && claims.isEmpty()) {
-                    item {
+                    item(key = "empty") {
                         KindEmptyState(
                             NodeShape.ROUNDED_SQUARE, graphColors.evidence, R.drawable.ic_lucide_check,
                             title = "Nothing waiting on you",
@@ -152,7 +169,7 @@ fun ReviewScreen(
                 }
 
                 if (inDoubt.isNotEmpty()) {
-                    item { ListHeading("Held, but in doubt", "${inDoubt.size}", graphColors.doubt) }
+                    item(key = "h-doubt") { ListHeading("Held, but in doubt", "${inDoubt.size}", graphColors.doubt) }
                     items(inDoubt, key = { it.id }) { claim ->
                         ClaimCard(
                             claim = claim,
@@ -164,7 +181,7 @@ fun ReviewScreen(
                 }
 
                 if (proposed.isNotEmpty()) {
-                    item { ListHeading("Proposed", "${proposed.size}", graphColors.claim) }
+                    item(key = "h-proposed") { ListHeading("Proposed", "${proposed.size}", graphColors.claim) }
                     items(proposed, key = { it.id }) { claim ->
                         ClaimCard(
                             claim = claim,
@@ -199,6 +216,37 @@ fun ReviewScreen(
                 TextButton(onClick = { confirmWithdraw = null }) { Text("Cancel") }
             },
         )
+    }
+}
+
+/** A queue left open while the phone was out of reach is old by the time it is back. */
+@Composable
+private fun WhenNetworkReturns(onReturn: () -> Unit) {
+    val context = LocalContext.current
+    val latest by rememberUpdatedState(onReturn)
+    DisposableEffect(context) {
+        val connectivity = context.getSystemService(ConnectivityManager::class.java)
+        val main = Handler(Looper.getMainLooper())
+        // A moment for the route to the server to settle.
+        val reload = Runnable { latest() }
+        var lost = connectivity?.activeNetwork == null
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onLost(network: Network) {
+                lost = true
+            }
+
+            override fun onAvailable(network: Network) {
+                if (!lost) return
+                lost = false
+                main.removeCallbacks(reload)
+                main.postDelayed(reload, 2_000)
+            }
+        }
+        connectivity?.registerDefaultNetworkCallback(callback, main)
+        onDispose {
+            main.removeCallbacks(reload)
+            connectivity?.unregisterNetworkCallback(callback)
+        }
     }
 }
 

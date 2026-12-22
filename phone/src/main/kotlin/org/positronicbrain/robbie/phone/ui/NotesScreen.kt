@@ -2,6 +2,8 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.refusedAccept
+import org.positronicbrain.robbie.core.ReviewClaim
 import android.provider.Settings
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
@@ -392,6 +394,7 @@ fun NotesScreen(
                         pending,
                         onDismiss = { onDismissCommand(pending) },
                         onReview = onOpenReview,
+                        review = state.review,
                         onChoose = { onChooseForCommand(pending.clientCommandId, it) },
                     )
                 }
@@ -1191,6 +1194,7 @@ private fun PendingCommandRow(
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
     onReview: () -> Unit,
+    review: List<ReviewClaim>?,
 ) {
     val held = needsChoice(command.accountId, command.spaceId, command.state == PendingCommand.STATE_PENDING)
     val refused = command.state == PendingCommand.STATE_REFUSED
@@ -1200,10 +1204,14 @@ private fun PendingCommandRow(
         outline = if (refused) Outline.SOLID else Outline.DOTTED,
         color = if (refused) g.danger else g.claim,
     ) {
-        Text(describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
+        val refusal = if (refused && command.commandType == "claim.accept") refusedAccept(command, review) else null
+        Text(refusal?.title ?: describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
+        if (refusal != null) {
+            Text("Not accepted", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
         SpaceTag(command.spaceId)
         // A refusal is the server's considered answer and will not change on its own.
-        command.refusedReason?.let {
+        (refusal?.reason ?: command.refusedReason)?.let {
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         } ?: Text(
             if (held) {

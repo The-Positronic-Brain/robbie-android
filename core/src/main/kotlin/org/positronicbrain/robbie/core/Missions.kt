@@ -569,6 +569,9 @@ fun followUpCommandId(createId: String): String =
  */
 fun refusalReason(commandType: String, problem: ProblemDetails?, versionSent: Boolean = false): String {
     val detail = problem?.detail?.takeIf { it.isNotBlank() } ?: problem?.title
+    if (commandType == "claim.accept" && problem?.detail?.contains("'superseded' claim cannot be accepted") == true) {
+        return PROPOSAL_REPLACED
+    }
     if (commandType == "claim.accept" && problem?.status == 409 && problem.type.endsWith("version-conflict")) {
         // One queued by an older build named no version: the only thing that asks for one is a
         // corrected note. One that named it may have been overtaken by any change.

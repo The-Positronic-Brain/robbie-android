@@ -2,6 +2,8 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -115,20 +117,41 @@ fun ChooseSpaceButton(onChoose: (String) -> Unit) {
 
 /** "All" or one space, for looking. It never changes where a capture goes. */
 @Composable
-fun SpaceFilterChip(filter: String?, onChoose: (String?) -> Unit, modifier: Modifier = Modifier) {
+fun SpaceFilterChip(
+    filter: String?,
+    onChoose: (String?) -> Unit,
+    modifier: Modifier = Modifier,
+    /** Drawn as the other filter chips are, for a row that has some. */
+    amongChips: Boolean = false,
+) {
     val spaces = LocalSpaces.current
     if (!showsSpaces(spaces)) return
     var open by remember { mutableStateOf(false) }
     val chosen = spaces.firstOrNull { it.id == filter }
     val words = chosen?.name ?: ALL_SPACES
-    SpaceChip(
-        icon = chosen?.let(::spaceIcon),
-        label = words,
-        description = "Showing $words. Tap to change",
-        enabled = true,
-        onClick = { open = true },
-        modifier = modifier,
-    )
+    val description = "Showing $words. Tap to change"
+    if (amongChips) {
+        FilterChip(
+            selected = chosen != null,
+            onClick = { open = true },
+            label = {
+                Text(words, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clearAndSetSemantics { })
+            },
+            leadingIcon = chosen?.let {
+                { Icon(painterResource(spaceIcon(it)), contentDescription = null, modifier = Modifier.size(FilterChipDefaults.IconSize)) }
+            },
+            modifier = modifier.semantics { contentDescription = description },
+        )
+    } else {
+        SpaceChip(
+            icon = chosen?.let(::spaceIcon),
+            label = words,
+            description = description,
+            enabled = true,
+            onClick = { open = true },
+            modifier = modifier,
+        )
+    }
     if (open) {
         SpaceSheet(
             title = "Show",

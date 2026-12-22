@@ -524,9 +524,25 @@ fun SuggestionsScreen(
     onUndo: (Undo) -> Unit,
     onUndoShown: (Undo) -> Unit,
     onDismissMessage: () -> Unit,
+    onDismissError: () -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
     LaunchedEffect(Unit) { onRefresh() }
+    // A snackbar, not a banner at the top of the list: the card answered may be far down it. Kept
+    // here so that a later refresh clearing the error does not take the words away mid-read.
+    var problem by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(error) {
+        if (error != null) {
+            problem = error
+            onDismissError()
+        }
+    }
+    LaunchedEffect(problem) {
+        problem?.let {
+            snackbar.showSnackbar(it, withDismissAction = true, duration = SnackbarDuration.Long)
+            problem = null
+        }
+    }
     LaunchedEffect(message) {
         if (message != null) {
             snackbar.showSnackbar(message)
@@ -544,7 +560,6 @@ fun SuggestionsScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            if (error != null) item(key = "error") { ErrorBanner(error) }
             if (notes.isEmpty()) item(key = "none") { Muted("Nothing is waiting for an answer.") }
             items(notes, key = { it.evidenceId }) { note ->
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {

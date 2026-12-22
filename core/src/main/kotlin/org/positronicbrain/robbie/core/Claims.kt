@@ -26,7 +26,54 @@ fun ReviewClaim.acceptCommand(replaceOld: Boolean = false): PendingCommand =
         onMyWord = inDoubt || supportCount == 0,
         seenVersion = version,
         replacesClaimId = if (replaceOld) correctionOf?.claimId else null,
+        statement = statement,
     )
+
+/** The server's refusal of a proposal that a new reading of its note has replaced. */
+const val PROPOSAL_REPLACED =
+    "This proposal was replaced after its note was corrected, so it was not accepted."
+
+const val NEWER_PROPOSAL_WAITING = "The note was corrected and a newer proposal is waiting."
+
+/** A refused accept, as the person is told about it: the claim's words, and why. */
+data class RefusedAccept(val title: String, val reason: String?)
+
+/** [review] is what waits now: it says whether something has taken the refused proposal's place. */
+fun refusedAccept(command: PendingCommand, review: List<ReviewClaim>?): RefusedAccept {
+    val id = command.decidedClaimId()
+    val replaced = review.orEmpty().flatMap { it.replaces }.firstOrNull { it.claimId == id }
+    val words = command.subject
+        ?: replaced?.statement
+        ?: review.orEmpty().firstOrNull { it.id == id }?.statement
+    return RefusedAccept(
+        title = words ?: "A claim you accepted",
+        reason = if (replaced != null) NEWER_PROPOSAL_WAITING else command.refusedReason,
+    )
+}
+
+/** Commands whose answer may have changed what waits for review. */
+fun claimAnswers(commands: List<PendingCommand>): Set<String> = commands
+    .filter {
+        it.state != PendingCommand.STATE_PENDING &&
+            (it.commandType.startsWith("claim.") || it.commandType == "transcript.correct")
+    }
+    .map { it.clientCommandId }
+    .toSet()
+
+/** Indexing a short note takes seconds; after these the screen stops asking. */
+val PROCESSING_WAITS_MS = listOf(5_000L, 10_000L, 20_000L, 40_000L)
+
+/** Ask after each wait, until [done] says so or the waits run out. */
+suspend fun askAgain(
+    waits: List<Long> = PROCESSING_WAITS_MS,
+    pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    done: suspend () -> Boolean,
+) {
+    for (wait in waits) {
+        pause(wait)
+        if (done()) return
+    }
+}
 
 /** What a card says about a corrected source, or null when there is nothing to say. */
 fun sourceCorrectedNotice(sourceCorrected: Boolean, accepted: Boolean): String? = when {

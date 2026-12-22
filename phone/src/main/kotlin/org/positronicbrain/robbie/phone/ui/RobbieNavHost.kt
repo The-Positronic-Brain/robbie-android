@@ -152,6 +152,7 @@ fun RobbieNavHost(
                 undo = state.undo,
                 onBack = { navController.popBackStack() },
                 onRefresh = model::loadSuggestions,
+                onDismissError = model::dismissError,
                 onOpenNote = { navController.navigate(Routes.note(it)) },
                 onDecide = model::decideNote,
                 onUndo = model::undoNoteDecision,
@@ -220,6 +221,7 @@ fun RobbieNavHost(
                     onOpenReview = { navController.navigate(Routes.REVIEW) },
                     snackbar = noteSnackbar(state, model),
                     missions = { noteMissions(written.id, written.spaceId) },
+                    onCheckProcessed = { model.checkProcessed(written.id) },
                 )
             } else if (detail != null && detail.id == evidenceId) {
                 TranscriptScreen(

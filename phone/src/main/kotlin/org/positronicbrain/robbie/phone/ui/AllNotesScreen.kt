@@ -116,12 +116,12 @@ fun AllNotesScreen(
             )
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(horizontal = 16.dp),
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 4.dp),
             ) {
                 listOf(null to "All", NOTE_KIND_AUDIO to "Voice", NOTE_KIND_TEXT to "Written").forEach { (kind, label) ->
                     FilterChip(selected = all.kind == kind, onClick = { onKind(kind) }, label = { Text(label) })
                 }
-                SpaceFilterChip(state.viewFilter, onChooseFilter)
+                SpaceFilterChip(state.viewFilter, onChooseFilter, amongChips = true)
             }
             if (all.loading) LinearProgressIndicator(Modifier.fillMaxWidth().padding(horizontal = 16.dp))
             val total = listed.total + unsent.size

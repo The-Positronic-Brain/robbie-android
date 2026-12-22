@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.claimAnswers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.sync.Mutex
@@ -283,6 +284,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     private var sentRecordings: Set<String>? = null
     private var sentCommands: Set<String>? = null
+    private var answeredClaims: Set<String>? = null
     private val resumeRefresh = Throttle(RESUME_REFRESH_MS)
     private var notesRequest = 0
     private var notesDebounce: Job? = null
@@ -316,6 +318,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 val contact = sentCommands?.let { before -> (sent - before).isNotEmpty() } == true
                 sentCommands = sent
                 if (contact) serverAccepted()
+                // Refusals too: each one says the queue on screen is not what the server holds.
+                val answers = claimAnswers(it)
+                val answered = answeredClaims?.let { before -> (answers - before).isNotEmpty() } == true
+                answeredClaims = answers
+                if (answered) loadReview(keepError = true)
             }
         }
         viewModelScope.launch {
@@ -705,6 +712,39 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         File(app.cacheDir, "playback-$id").delete()
         confirmListed(dao, commands, listOfNotNull(state.local.firstOrNull { it.item.id == id }?.item))
         account?.let { app.cache.forgetNote(it, id) }
+    }
+
+    /**
+     * Ask again about the open written note while the server is still processing it. True when
+     * there is nothing more to ask.
+     */
+    suspend fun checkProcessed(id: String): Boolean {
+        val started = pairing
+        val version = app.accounts.version
+        val open = _state.value.written
+        if (open == null || open.id != id || open.segments.isNotEmpty()) return true
+        val client = app.client() ?: return false
+        val detail = runCatching { client.note(id) }.getOrNull() ?: return false
+        if (!app.holds(started, version)) return true
+        val account = app.accounts.current
+        account?.let { app.cacheIfCurrent(started, version) { app.cache.putNoteDetail(it, detail) } }
+        if (!app.holds(started, version) || _state.value.written?.id != id) return true
+        _state.value = _state.value.copy(written = detail)
+        if (detail.segments.isEmpty()) return false
+        // The list rows: the preview is the server's, so the row is read from its list.
+        val row = runCatching { client.firstPage(NotesQuery(listOf(detail.spaceId))) }
+            .getOrNull()?.items?.firstOrNull { it.id == id }
+        if (row != null && app.holds(started, version)) {
+            val state = _state.value
+            _state.value = state.copy(
+                notes = state.notes.map { if (it.id == id) row else it },
+                allNotes = state.allNotes.copy(
+                    page = state.allNotes.page.copy(items = state.allNotes.page.items.map { if (it.id == id) row else it }),
+                ),
+            )
+        }
+        refresh()
+        return true
     }
 
     private fun openWritten(id: String, request: Long) {

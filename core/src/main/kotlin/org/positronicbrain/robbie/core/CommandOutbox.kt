@@ -68,6 +68,8 @@ data class PendingCommand(
     @ColumnInfo(defaultValue = "0") val queueOrder: Long = 0,
     /** For a note's link or unlink: the server's `decision_version` once it was applied. */
     val decisionVersion: Int? = null,
+    /** The words the decision was about, to name it by if it is refused. Never sent. */
+    val subject: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -89,6 +91,7 @@ data class PendingCommand(
             issuedAtEpochMs: Long = System.currentTimeMillis(),
             expectedVersion: Int? = null,
             followUpState: String? = null,
+            subject: String? = null,
         ): PendingCommand = PendingCommand(
             clientCommandId = UUID.randomUUID().toString(),
             spaceId = spaceId,
@@ -98,6 +101,7 @@ data class PendingCommand(
             issuedAtEpochMs = issuedAtEpochMs,
             expectedVersion = expectedVersion,
             followUpState = followUpState,
+            subject = subject,
         )
     }
 }
@@ -276,6 +280,7 @@ fun claimAcceptCommand(
     onMyWord: Boolean,
     seenVersion: Int? = null,
     replacesClaimId: String? = null,
+    statement: String? = null,
 ): PendingCommand =
     PendingCommand.of(
         spaceId = spaceId,
@@ -288,6 +293,7 @@ fun claimAcceptCommand(
             replacesClaimId?.let { put("replaces_claim_id", it) }
         },
         expectedVersion = seenVersion,
+        subject = statement,
     )
 
 /**
