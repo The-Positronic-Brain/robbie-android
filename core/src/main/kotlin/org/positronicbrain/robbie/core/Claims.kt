@@ -63,15 +63,31 @@ fun claimAnswers(commands: List<PendingCommand>): Set<String> = commands
 /** Indexing a short note takes seconds; after these the screen stops asking. */
 val PROCESSING_WAITS_MS = listOf(5_000L, 10_000L, 20_000L, 40_000L)
 
-/** Ask after each wait, until [done] says so or the waits run out. */
+/** How often a server that does not answer is tried before the screen gives up on it. */
+const val UNREACHED_TRIES = 15
+
+enum class Asked { DONE, NOT_YET, UNREACHED }
+
+/**
+ * Ask after each wait, until there is nothing more to ask or the waits run out. A question that
+ * never reached the server uses up none of them: it is put again after the longest wait, at most
+ * [UNREACHED_TRIES] times.
+ */
 suspend fun askAgain(
     waits: List<Long> = PROCESSING_WAITS_MS,
     pause: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
-    done: suspend () -> Boolean,
+    ask: suspend () -> Asked,
 ) {
-    for (wait in waits) {
+    var next = 0
+    var unreached = 0
+    var wait = waits.firstOrNull() ?: return
+    while (true) {
         pause(wait)
-        if (done()) return
+        when (ask()) {
+            Asked.DONE -> return
+            Asked.NOT_YET -> wait = waits.getOrNull(++next) ?: return
+            Asked.UNREACHED -> if (++unreached < UNREACHED_TRIES) wait = waits.last() else return
+        }
     }
 }
 

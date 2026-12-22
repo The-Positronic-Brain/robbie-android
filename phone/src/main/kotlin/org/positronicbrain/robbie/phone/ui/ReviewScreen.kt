@@ -219,9 +219,9 @@ fun ReviewScreen(
     }
 }
 
-/** A queue left open while the phone was out of reach is old by the time it is back. */
+/** What was left open while the phone was out of reach is old by the time it is back. */
 @Composable
-private fun WhenNetworkReturns(onReturn: () -> Unit) {
+internal fun WhenNetworkReturns(onReturn: () -> Unit) {
     val context = LocalContext.current
     val latest by rememberUpdatedState(onReturn)
     DisposableEffect(context) {

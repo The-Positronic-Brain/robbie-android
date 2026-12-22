@@ -2,12 +2,16 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.Asked
 import org.positronicbrain.robbie.core.askAgain
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -46,14 +50,17 @@ fun WrittenNoteScreen(
     snackbar: SnackbarHostState,
     /** The note's missions; nothing where they cannot be offered. */
     missions: @Composable () -> Unit,
-    /** Asks the server about a note it is still processing; true when done asking. */
-    onCheckProcessed: suspend () -> Boolean = { true },
+    /** Asks the server about a note it is still processing. */
+    onCheckProcessed: suspend () -> Asked = { Asked.DONE },
 ) {
     val check by rememberUpdatedState(onCheckProcessed)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val processing = note.segments.isEmpty()
-    // Only while the note is open and the app is in front; a few times, then it stops.
-    LaunchedEffect(note.id, processing, lifecycle) {
+    var returns by remember { mutableIntStateOf(0) }
+    if (processing) WhenNetworkReturns { returns++ }
+    // Only while the note is open and the app is in front; a few times, then it stops until the
+    // network or the person comes back.
+    LaunchedEffect(note.id, processing, lifecycle, returns) {
         if (processing) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { askAgain { check() } }
     }
     Scaffold(

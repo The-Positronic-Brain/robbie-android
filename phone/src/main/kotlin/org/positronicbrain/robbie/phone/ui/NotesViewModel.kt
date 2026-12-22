@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.Asked
 import org.positronicbrain.robbie.core.claimAnswers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Job
@@ -714,23 +715,23 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         account?.let { app.cache.forgetNote(it, id) }
     }
 
-    /**
-     * Ask again about the open written note while the server is still processing it. True when
-     * there is nothing more to ask.
-     */
-    suspend fun checkProcessed(id: String): Boolean {
+    /** Ask again about the open written note while the server is still processing it. */
+    suspend fun checkProcessed(id: String): Asked {
         val started = pairing
         val version = app.accounts.version
         val open = _state.value.written
-        if (open == null || open.id != id || open.segments.isNotEmpty()) return true
-        val client = app.client() ?: return false
-        val detail = runCatching { client.note(id) }.getOrNull() ?: return false
-        if (!app.holds(started, version)) return true
+        if (open == null || open.id != id || open.segments.isNotEmpty()) return Asked.DONE
+        val client = app.client() ?: return Asked.UNREACHED
+        val detail = runCatching { client.note(id) }.getOrElse {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            return if (it is BrainError && it.status in 400..499) Asked.NOT_YET else Asked.UNREACHED
+        }
+        if (!app.holds(started, version)) return Asked.DONE
         val account = app.accounts.current
         account?.let { app.cacheIfCurrent(started, version) { app.cache.putNoteDetail(it, detail) } }
-        if (!app.holds(started, version) || _state.value.written?.id != id) return true
+        if (!app.holds(started, version) || _state.value.written?.id != id) return Asked.DONE
         _state.value = _state.value.copy(written = detail)
-        if (detail.segments.isEmpty()) return false
+        if (detail.segments.isEmpty()) return Asked.NOT_YET
         // The list rows: the preview is the server's, so the row is read from its list.
         val row = runCatching { client.firstPage(NotesQuery(listOf(detail.spaceId))) }
             .getOrNull()?.items?.firstOrNull { it.id == id }
@@ -744,7 +745,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             )
         }
         refresh()
-        return true
+        return Asked.DONE
     }
 
     private fun openWritten(id: String, request: Long) {

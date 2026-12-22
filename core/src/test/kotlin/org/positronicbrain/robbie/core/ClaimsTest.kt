@@ -159,12 +159,25 @@ class ClaimsTest {
     fun `a note being processed is asked about with growing waits and then left`() = runBlocking {
         val waited = mutableListOf<Long>()
         var asked = 0
-        askAgain(pause = { waited += it }) { asked += 1; false }
+        askAgain(pause = { waited += it }) { asked += 1; Asked.NOT_YET }
         assertEquals(PROCESSING_WAITS_MS, waited)
         assertEquals(4, asked)
 
         waited.clear()
-        askAgain(pause = { waited += it }) { true }
+        askAgain(pause = { waited += it }) { Asked.DONE }
         assertEquals(listOf(5_000L), waited)
+    }
+
+    @Test
+    fun `questions that never reached the server use up no waits, and are bounded`() = runBlocking {
+        val waited = mutableListOf<Long>()
+        val answers = ArrayDeque(List(6) { Asked.UNREACHED } + listOf(Asked.NOT_YET, Asked.DONE))
+        askAgain(pause = { waited += it }) { answers.removeFirst() }
+        assertTrue(answers.isEmpty())
+        assertEquals(listOf(5_000L) + List(6) { 40_000L } + listOf(10_000L), waited)
+
+        var asked = 0
+        askAgain(pause = {}) { asked += 1; Asked.UNREACHED }
+        assertEquals(UNREACHED_TRIES, asked)
     }
 }
