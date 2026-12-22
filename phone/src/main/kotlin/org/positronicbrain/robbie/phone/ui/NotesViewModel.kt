@@ -1090,7 +1090,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     /**
      * Move a mission. Closing and reopening are a person's decision, which this phone makes.
-     * Queued with the revision the person saw; a conflict comes back per item and the mission
+     * Queued with the version the person saw; a conflict comes back per item and the mission
      * is read again.
      */
     fun moveMission(missionId: String, toState: String, reason: String?) {
@@ -1101,7 +1101,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             return
         }
         decide(
-            missionTransitionCommand(spaceId, missionId, toState, reason, snapshot?.revision),
+            missionTransitionCommand(spaceId, missionId, toState, reason, snapshot?.version),
             sent = "Moved to ${missionStateName(toState).lowercase()}.",
             reload = { keepError ->
                 openMission(missionId, keepError)
