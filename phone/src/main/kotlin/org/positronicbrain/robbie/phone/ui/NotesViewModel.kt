@@ -660,17 +660,30 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     fun isWritten(id: String): Boolean = knownNote(id)?.kind == NOTE_KIND_TEXT
 
-    /** The server no longer has it: off the screen, out of the lists and off this phone. */
-    private suspend fun noteIsGone(id: String, account: String?) {
+    /**
+     * Counts what the note screen was asked to show. An answer for a note that has since been left
+     * may still update the lists and the cache, but never the screen: it is another note's now.
+     */
+    private var noteRequest = 0L
+
+    /**
+     * The server no longer has it: out of the lists and off this phone, and off the screen when it
+     * is still the note [request] opened.
+     */
+    private suspend fun noteIsGone(id: String, account: String?, request: Long, shownAs: String = id) {
+        if (request == noteRequest) {
+            _state.value = _state.value.copy(
+                goneNote = shownAs,
+                open = null,
+                written = null,
+                writtenClaims = emptyList(),
+                noteMissions = null,
+                undo = null,
+                openingNote = false,
+            )
+        }
         val state = _state.value
         _state.value = state.copy(
-            goneNote = id,
-            open = null,
-            written = null,
-            writtenClaims = emptyList(),
-            noteMissions = null,
-            undo = null,
-            openingNote = false,
             notes = state.notes.filterNot { it.id == id },
             allNotes = state.allNotes.copy(
                 page = state.allNotes.page.copy(items = state.allNotes.page.items.filterNot { it.id == id }),
@@ -682,7 +695,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         account?.let { app.cache.forgetNote(it, id) }
     }
 
-    private fun openWritten(id: String) {
+    private fun openWritten(id: String, request: Long) {
         val started = pairing
         viewModelScope.launch {
             val own = _state.value.local.firstOrNull { it.item.id == id || it.rowId == id }
@@ -690,7 +703,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             val account = app.accounts.current
             val saved = account?.let { app.cache.noteDetails(it)[id] }
             val shown = saved ?: own?.asDetail()
-            if (started != pairing) return@launch
+            if (started != pairing || request != noteRequest) return@launch
             _state.value = _state.value.copy(
                 written = shown, writtenClaims = emptyList(), open = null, openingNote = shown == null,
             )
@@ -705,9 +718,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 .onSuccess { detail ->
                     if (!app.holds(started, version)) return@onSuccess
                     account?.let { app.cacheIfCurrent(started, version) { app.cache.putNoteDetail(it, detail) } }
+                    if (!app.holds(started, version) || request != noteRequest) return@onSuccess
                     _state.value = _state.value.copy(written = detail, openingNote = false, error = null)
                     val claims = runCatching { client.beliefGraph(listOf(detail.spaceId), 500).claimsOn(detail.id) }
-                    if (app.holds(started, version) && _state.value.written?.id == detail.id) {
+                    if (app.holds(started, version) && request == noteRequest) {
                         _state.value = _state.value.copy(writtenClaims = claims.getOrDefault(emptyList()))
                     }
                 }
@@ -717,11 +731,11 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                     // A server without /v1/notes says 404 for a note it does have.
                     val oldServer = own != null && _state.value.notesSource == NotesSource.OLD_SERVER
                     if (it is BrainError && it.status == 404 && !oldServer) {
-                        noteIsGone(shown?.id ?: id, account)
-                        // The route's own id too, which for a note just sent is the row's.
-                        _state.value = _state.value.copy(goneNote = id)
+                        // The screen goes by the route's own id, which for a note just sent is the row's.
+                        noteIsGone(shown?.id ?: id, account, request, shownAs = id)
                         return@onFailure
                     }
+                    if (request != noteRequest) return@onFailure
                     _state.value = _state.value.copy(
                         openingNote = false,
                         error = if (shown == null) {
@@ -1081,9 +1095,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      * When both answer, the server wins. When only the cache does, the screen says so.
      */
     fun open(evidenceId: String) {
+        val request = ++noteRequest
         _state.value = _state.value.copy(goneNote = null)
         if (isWritten(evidenceId)) {
-            openWritten(evidenceId)
+            openWritten(evidenceId, request)
             return
         }
         val started = pairing
@@ -1093,9 +1108,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             // A read note may be older than anything on screen: the cache still knows it.
             val item = knownNote(evidenceId)
                 ?: account?.let { app.cache.noteItems(it).firstOrNull { saved -> saved.id == evidenceId } }
-            if (started != pairing) return@launch
+            if (started != pairing || request != noteRequest) return@launch
             if (item?.kind == NOTE_KIND_TEXT) {
-                openWritten(evidenceId)
+                openWritten(evidenceId, request)
                 return@launch
             }
             if (_state.value.local.none { it.rowId == evidenceId && !it.sent }) {
@@ -1105,7 +1120,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             }
             val note = item?.asVoiceNote()
             val cached = app.cache.transcript(evidenceId)
-            if (started != pairing) return@launch
+            if (started != pairing || request != noteRequest) return@launch
             if (cached != null && note != null) {
                 _state.value = _state.value.copy(
                     open = detailOf(note, cached),
@@ -1130,20 +1145,21 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                         account?.let { owner -> app.cache.putOpened(owner, item ?: it.asNote()) }
                         app.cache.putTranscript(it)
                     }
-                    if (started != pairing) return@onSuccess
+                    if (started != pairing || request != noteRequest) return@onSuccess
                     _state.value = _state.value.copy(open = it, openingNote = false, error = null)
                 }
                 .onFailure {
                     if (started != pairing) return@onFailure
                     // Not a recording: something written, reached from a link that did not say.
                     if (it is BrainError && it.status == 404 && note == null) {
-                        openWritten(evidenceId)
+                        openWritten(evidenceId, request)
                         return@onFailure
                     }
                     if (it is BrainError && it.status == 404) {
-                        noteIsGone(evidenceId, account)
+                        noteIsGone(evidenceId, account, request)
                         return@onFailure
                     }
+                    if (request != noteRequest) return@onFailure
                     // Offline with nothing remembered is the only case worth reporting: a note
                     // this phone has opened before is on the screen already.
                     _state.value = _state.value.copy(
@@ -1189,6 +1205,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         )
 
     fun closeDetail() {
+        noteRequest++
         _state.value = _state.value.copy(open = null, written = null, openingNote = false)
         closeNoteMissions()
     }
