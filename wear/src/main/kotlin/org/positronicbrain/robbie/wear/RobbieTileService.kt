@@ -5,22 +5,21 @@ import androidx.concurrent.futures.CallbackToFutureAdapter
 import androidx.wear.protolayout.ActionBuilders
 import androidx.wear.protolayout.ColorBuilders.argb
 import androidx.wear.protolayout.DimensionBuilders.dp
+import androidx.wear.protolayout.DimensionBuilders.expand
+import androidx.wear.protolayout.DimensionBuilders.sp
 import androidx.wear.protolayout.LayoutElementBuilders
 import androidx.wear.protolayout.ModifiersBuilders
 import androidx.wear.protolayout.ResourceBuilders
 import androidx.wear.protolayout.TimelineBuilders
-import androidx.wear.protolayout.material.Button
-import androidx.wear.protolayout.material.ButtonColors
-import androidx.wear.protolayout.material.Text
-import androidx.wear.protolayout.material.Typography
-import androidx.wear.protolayout.material.layouts.PrimaryLayout
 import androidx.wear.tiles.RequestBuilders
 import androidx.wear.tiles.TileBuilders
 import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
 
 /**
- * Tile with a big Record button (Stop while recording) and the "N waiting for phone" line.
+ * Tile with one big Record button (Stop while recording) inside an orbit carrying the three kinds
+ * (see DESIGN.md), and one status line below it. The disc, ring and glyph are a raster image per
+ * state, drawn by tools/tile-assets.mjs; [TileGeometry] places them.
  *
  * Clicks use a LaunchAction to [MainActivity] (see [QuickActions] for why not the service).
  * A tile cannot tick, so it shows "Recording…" rather than a live timer; the timer is on the
@@ -47,8 +46,9 @@ class RobbieTileService : TileService() {
     ): ListenableFuture<ResourceBuilders.Resources> {
         val resources = ResourceBuilders.Resources.Builder()
             .setVersion(RES_VERSION)
-            .addIdToImageMapping(ICON_MIC, androidRes(R.drawable.ic_mic))
-            .addIdToImageMapping(ICON_STOP, androidRes(R.drawable.ic_stop))
+            .addIdToImageMapping(ORBIT_IDLE, androidRes(R.drawable.tile_orbit_idle))
+            .addIdToImageMapping(ORBIT_RECORDING, androidRes(R.drawable.tile_orbit_recording))
+            .addIdToImageMapping(ICON_PHONE, androidRes(R.drawable.tile_phone))
             .build()
         return CallbackToFutureAdapter.getFuture { completer ->
             completer.set(resources)
@@ -62,9 +62,14 @@ class RobbieTileService : TileService() {
         ).build()
 
     companion object {
-        private const val RES_VERSION = "1"
-        private const val ICON_MIC = "mic"
-        private const val ICON_STOP = "stop"
+        private const val RES_VERSION = "2"
+        private const val ORBIT_IDLE = "orbit_idle"
+        private const val ORBIT_RECORDING = "orbit_recording"
+        private const val ICON_PHONE = "phone"
+
+        // DESIGN.md: Signal White, and a light slate that reads on black.
+        private const val TITLE_COLOR = 0xFFF7FAFC.toInt()
+        private const val STATUS_COLOR = 0xFFC3CEE3.toInt()
 
         /** Ask the system to re-render the tile; cheap, safe to call from anywhere. */
         fun requestRefresh(context: Context) {
@@ -72,6 +77,28 @@ class RobbieTileService : TileService() {
                 getUpdater(context.applicationContext).requestUpdate(RobbieTileService::class.java)
             }
         }
+
+        private fun gap(height: Float) = LayoutElementBuilders.Spacer.Builder().setHeight(dp(height)).build()
+
+        private fun image(id: String, size: Float) = LayoutElementBuilders.Image.Builder()
+            .setResourceId(id)
+            .setWidth(dp(size))
+            .setHeight(dp(size))
+            .build()
+
+        private fun label(value: String, size: Float, color: Int, weight: Int) =
+            LayoutElementBuilders.Text.Builder()
+                .setText(value)
+                .setMaxLines(2)
+                .setMultilineAlignment(LayoutElementBuilders.TEXT_ALIGN_CENTER)
+                .setFontStyle(
+                    LayoutElementBuilders.FontStyle.Builder()
+                        .setSize(sp(size))
+                        .setWeight(weight)
+                        .setColor(argb(color))
+                        .build(),
+                )
+                .build()
 
         private fun buildLayout(
             context: Context,
@@ -95,27 +122,62 @@ class RobbieTileService : TileService() {
                 .setId(if (recording) "stop" else "record")
                 .setOnClick(launch)
                 .build()
-            val button = Button.Builder(context, clickable)
-                .setContentDescription(text.buttonLabel)
-                .setIconContent(if (recording) ICON_STOP else ICON_MIC)
-                .setSize(dp(72f))
-                .setButtonColors(
-                    // The shared palette (DESIGN.md): Synapse Cyan is the action, Recording red only
-                    // while the microphone is live. Navy on cyan and white on red for contrast.
-                    ButtonColors(
-                        argb(if (recording) 0xFFE5484D.toInt() else 0xFF16C7D9.toInt()),
-                        argb(if (recording) 0xFFFFFFFF.toInt() else 0xFF0B1638.toInt()),
-                    ),
+            val device = request.deviceConfiguration
+            val geometry = tileGeometry(device.screenWidthDp, device.fontScale)
+
+            // The whole orbit is the button, not only the disc inside it.
+            val orbit = LayoutElementBuilders.Box.Builder()
+                .setWidth(dp(geometry.ring))
+                .setHeight(dp(geometry.ring))
+                .setModifiers(
+                    ModifiersBuilders.Modifiers.Builder()
+                        .setClickable(clickable)
+                        .setSemantics(
+                            ModifiersBuilders.Semantics.Builder()
+                                .setContentDescription(text.buttonLabel)
+                                .build(),
+                        )
+                        .build(),
                 )
+                .addContent(image(if (recording) ORBIT_RECORDING else ORBIT_IDLE, geometry.ring))
                 .build()
-            return PrimaryLayout.Builder(request.deviceConfiguration)
-                .setPrimaryLabelTextContent(
-                    Text.Builder(context, text.headline).setTypography(Typography.TYPOGRAPHY_TITLE3).build(),
+
+            val status = LayoutElementBuilders.Row.Builder()
+                .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_CENTER)
+            if (!recording && pending > 0) {
+                status.addContent(image(ICON_PHONE, 13f))
+                status.addContent(LayoutElementBuilders.Spacer.Builder().setWidth(dp(3f)).build())
+            }
+            status.addContent(
+                label(
+                    tileStatusLines(text.status, geometry.largeText),
+                    geometry.statusSp,
+                    if (recording) TITLE_COLOR else STATUS_COLOR,
+                    LayoutElementBuilders.FONT_WEIGHT_MEDIUM,
+                ),
+            )
+
+            val column = LayoutElementBuilders.Column.Builder()
+                .setWidth(expand())
+                .addContent(gap(geometry.titleTop))
+                .addContent(
+                    LayoutElementBuilders.Box.Builder()
+                        .setHeight(dp(geometry.titleHeight))
+                        .addContent(
+                            label(text.headline, geometry.titleSp, TITLE_COLOR, LayoutElementBuilders.FONT_WEIGHT_BOLD),
+                        )
+                        .build(),
                 )
-                .setContent(button)
-                .setSecondaryLabelTextContent(
-                    Text.Builder(context, text.status).setTypography(Typography.TYPOGRAPHY_CAPTION2).build(),
-                )
+                .addContent(orbit)
+                .addContent(gap(geometry.statusTop - geometry.ringTop - geometry.ring))
+                .addContent(status.build())
+                .build()
+
+            return LayoutElementBuilders.Box.Builder()
+                .setWidth(expand())
+                .setHeight(expand())
+                .setVerticalAlignment(LayoutElementBuilders.VERTICAL_ALIGN_TOP)
+                .addContent(column)
                 .build()
         }
     }
