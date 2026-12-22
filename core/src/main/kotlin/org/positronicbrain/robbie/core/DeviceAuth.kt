@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.core
 
+import java.io.IOException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -78,6 +79,8 @@ class DeviceAuth(
             deviceId = enrolled.deviceId,
         )
         beforeStoring()
+        // An earlier pairing's token must never be readable beside the new address.
+        credentials.clearToken()
         credentials.save(session)
         credentials.saveToken(tokenFrom(enrolled))
         return session
@@ -130,6 +133,19 @@ class DeviceAuth(
             credentials.saveToken(tokenFrom(minted))
             minted.accessToken
         }
+    }
+
+    /**
+     * [token] for a client made for [session], which keeps that pairing's server address: it
+     * fails, as a network error would, once the phone's pairing is any other one. Checked again
+     * after, so a token of the next pairing is never handed to an address of this one.
+     */
+    suspend fun tokenFor(session: SessionStore.Session, force: Boolean = false): String? {
+        fun check() {
+            if (credentials.load() != session) throw IOException("This phone was paired again.")
+        }
+        check()
+        return token(force).also { check() }
     }
 
     /**

@@ -209,7 +209,7 @@ class RobbieApp : Application() {
                     if (started != pairing) throw IOException("This phone was paired again.")
                 }
                 check()
-                deviceAuth.token(force).also { check() }
+                deviceAuth.tokenFor(session, force).also { check() }
             },
         )
     }

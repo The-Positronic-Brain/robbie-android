@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.core
 
+import java.io.IOException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -24,7 +25,11 @@ class DeviceAuthTest {
         var token: SessionStore.Token? = null
 
         override fun load() = session
-        override fun save(session: SessionStore.Session) { this.session = session }
+        var tokenSeenBySave: SessionStore.Token? = null
+        override fun save(session: SessionStore.Session) {
+            this.session = session
+            tokenSeenBySave = token
+        }
         override fun token() = token
         override fun saveToken(token: SessionStore.Token) { this.token = token }
         override fun clearToken() { token = null }
@@ -58,6 +63,7 @@ class DeviceAuthTest {
         var lastSignature: String? = null
         var nonce = "NONCE-1"
         var tokenTtl = 3600L
+        var onToken: () -> Unit = {}
 
         override suspend fun enroll(body: EnrollDeviceBody): DeviceSession {
             enrolls += 1
@@ -73,6 +79,7 @@ class DeviceAuthTest {
         override suspend fun token(body: DeviceTokenBody): DeviceSession {
             tokens += 1
             lastSignature = body.signature
+            onToken()
             return DeviceSession(body.deviceId, "org-1", "token-$tokens", tokenTtl)
         }
     }
@@ -214,5 +221,51 @@ class DeviceAuthTest {
         // that nothing on earth holds the private half for.
         assertEquals(1, key.discarded)
         assertTrue(store.token() == null)
+    }
+
+    @Test
+    fun `a client of an earlier pairing is never given the next one's token`() = runTest {
+        val store = FakeStore()
+        val api = FakeApi()
+        val deviceAuth = auth(store, FakeKey(), api) { 0L }
+        val old = deviceAuth.pair("https://old.example", "code", "Phone")
+        assertEquals("token-from-enroll", deviceAuth.tokenFor(old))
+
+        api.enrollResult = { DeviceSession("device-2", "org-2", "token-of-the-new-server", 3600) }
+        deviceAuth.pair("https://new.example", "code", "Phone")
+
+        for (force in listOf(false, true)) {
+            val answer = runCatching { deviceAuth.tokenFor(old, force) }
+            assertTrue("$answer", answer.exceptionOrNull() is IOException)
+        }
+        assertEquals("nothing is minted for a pairing that is gone", 0, api.challenges)
+    }
+
+    @Test
+    fun `a pairing that changes while a token is being minted stops the old client`() = runTest {
+        val store = FakeStore()
+        val old = SessionStore.Session("https://old.example", "org-1", "device-1")
+        store.session = old
+        val api = FakeApi()
+        api.onToken = {
+            store.session = SessionStore.Session("https://new.example", "org-1", "device-2")
+            store.token = SessionStore.Token("token-of-the-new-server", expiresAtEpochMs = 10_000_000)
+        }
+
+        val answer = runCatching { auth(store, FakeKey(), api) { 0L }.tokenFor(old) }
+
+        assertTrue("$answer", answer.exceptionOrNull() is IOException)
+        assertEquals("token-of-the-new-server", store.token?.value)
+    }
+
+    @Test
+    fun `the new server's address is never stored beside the old one's token`() = runTest {
+        val store = FakeStore()
+        store.session = SessionStore.Session("https://old.example", "org-1", "device-0")
+        store.token = SessionStore.Token("token-of-the-old-server", expiresAtEpochMs = 10_000_000)
+
+        auth(store, FakeKey(), FakeApi()) { 0L }.pair("https://new.example", "code", "Phone")
+
+        assertNull(store.tokenSeenBySave)
     }
 }

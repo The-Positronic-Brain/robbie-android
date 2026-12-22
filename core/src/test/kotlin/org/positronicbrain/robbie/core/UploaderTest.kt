@@ -3,6 +3,7 @@ package org.positronicbrain.robbie.core
 import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -170,6 +171,75 @@ class UploaderTest {
         assertEquals(OutboxNote.STATE_PENDING, dao.rows.single().state)
     }
 
+    /** The server still has the session, and says it can no longer be written to. */
+    private fun dead(status: String, expiresAt: String = "2999-01-01T00:00:00.000Z") {
+        dao.rows += note(uploadId = "up-1").copy(state = OutboxNote.STATE_SENDING, sentBytes = 20_000)
+        val server = FakeServer(declaredBytes = 40_000, existing = "up-1", received = 20_000)
+        server.existingStatus = status
+        server.existingExpiresAt = expiresAt
+
+        val result = runBlocking { Uploader(dao) { server }.drain() }
+
+        assertEquals(1, result.sent)
+        assertEquals(1, server.sessionsOpened)
+        assertEquals(listOf("up-new"), server.chunkedInto.distinct())
+        assertEquals(0L, server.firstOffset)
+        assertEquals(OutboxNote.STATE_SENT, dao.rows.single().state)
+    }
+
+    @Test
+    fun `an expired session is replaced, not written to`() = dead("expired")
+
+    @Test
+    fun `an aborted session is replaced, not written to`() = dead("aborted")
+
+    @Test
+    fun `an open session past its time is replaced`() = dead("open", expiresAt = "2020-01-01T00:00:00.000Z")
+
+    @Test
+    fun `a session that dies during the upload is replaced`() = runTest {
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 40_000)
+        server.chunkRefusals = 1
+
+        val result = Uploader(dao) { server }.drain()
+
+        assertEquals(1, result.sent)
+        assertEquals(0, result.refused)
+        assertEquals(2, server.sessionsOpened)
+    }
+
+    @Test
+    fun `gives up on new sessions for now, keeps the note and sends the next one`() = runTest {
+        val second = folder.newFile("second.ogg").apply { writeBytes(ByteArray(40_000)) }
+        dao.rows += note("n1")
+        dao.rows += note("n2").copy(filePath = second.absolutePath)
+        val server = FakeServer(declaredBytes = 40_000)
+        server.chunkRefusals = 3
+
+        val result = Uploader(dao) { server }.drain()
+
+        assertEquals(1, result.deferred)
+        assertEquals(1, result.sent)
+        assertEquals(OutboxNote.STATE_PENDING, dao.rows.first().state)
+        assertTrue(recording.exists())
+        assertEquals("three for the first note, one for the second", 4, server.sessionsOpened)
+    }
+
+    @Test
+    fun `a session that had in fact completed is not sent again`() = runTest {
+        dao.rows += note(uploadId = "up-1").copy(state = OutboxNote.STATE_SENDING)
+        val server = FakeServer(declaredBytes = 40_000, existing = "up-1", received = 40_000)
+        server.existingStatus = "completed"
+        server.existingExpiresAt = "2020-01-01T00:00:00.000Z"
+
+        val result = Uploader(dao) { server }.drain()
+
+        assertEquals(1, result.sent)
+        assertEquals(0, server.sessionsOpened)
+        assertTrue(server.chunkedInto.isEmpty())
+    }
+
     private fun server() = FakeServer(declaredBytes = 40_000)
 
     // -- fakes ---------------------------------------------------------------
@@ -183,6 +253,11 @@ class UploaderTest {
         var sessionsOpened = 0
         var attempts = 0
         var firstOffset: Long? = null
+        var existingStatus = "open"
+        var existingExpiresAt = "2999-01-01T00:00:00.000Z"
+        /** How many chunks to refuse as the server does for a session that has expired. */
+        var chunkRefusals = 0
+        val chunkedInto = mutableListOf<String>()
 
         private fun session(id: String, status: String = "open") = UploadSession(
             uploadId = id,
@@ -191,7 +266,7 @@ class UploaderTest {
             byteSize = declaredBytes,
             receivedBytes = received,
             maxChunkBytes = 1024 * 1024,
-            expiresAt = "2026-12-31T00:00:00.000Z",
+            expiresAt = if (id == existing) existingExpiresAt else "2999-01-01T00:00:00.000Z",
             evidenceId = if (received >= declaredBytes) "ev-1" else null,
         )
 
@@ -209,7 +284,7 @@ class UploaderTest {
             if (uploadId != existing) {
                 throw BrainError(ProblemDetails(title = "Not Found", status = 404))
             }
-            return session(uploadId)
+            return session(uploadId, if (uploadId == existing) existingStatus else "open")
         }
 
         override suspend fun uploadChunk(
@@ -219,6 +294,14 @@ class UploaderTest {
             length: Int,
         ): UploadSession {
             failWith?.let { throw it }
+            val dead = uploadId == existing && existingStatus != "open"
+            if (dead || chunkRefusals > 0) {
+                if (!dead) chunkRefusals -= 1
+                throw BrainError(
+                    ProblemDetails(title = "Conflict", status = 409, detail = "Upload session has expired. Start a new one."),
+                )
+            }
+            chunkedInto += uploadId
             if (firstOffset == null) firstOffset = offset
             received = offset + length
             return session(uploadId, if (received >= declaredBytes) "completed" else "open")
