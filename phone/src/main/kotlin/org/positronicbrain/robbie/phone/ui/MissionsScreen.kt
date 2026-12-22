@@ -649,8 +649,12 @@ fun MissionScreen(
     onWrite: (spaceId: String) -> Unit,
     /** Recorded or written here for this mission and not yet at the brain. */
     unsentHere: Int,
+    savedRecording: String?,
+    onNameRecording: (String) -> Unit,
+    onSavedShown: () -> Unit,
 ) {
     val snackbar = remember { SnackbarHostState() }
+    RecordingSavedMessage(savedRecording, snackbar, onNameRecording, onSavedShown)
     ShowMessages(message, snackbar, onDismissMessage)
     UndoSnackbar(undo, snackbar, onUndo, onUndoShown)
     var editingAbout by rememberSaveable { mutableStateOf(false) }

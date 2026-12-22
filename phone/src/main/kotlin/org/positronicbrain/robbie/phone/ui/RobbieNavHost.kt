@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.writable
 import android.widget.Toast
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.ui.platform.LocalContext
@@ -114,6 +115,7 @@ fun RobbieNavHost(
     }
 
     CompositionLocalProvider(LocalSpaces provides state.spaces) {
+    state.renaming?.let { RenameDialog(it, model::rename, model::cancelRename) }
     state.deletion?.let { DeleteNoteDialog(it, model::confirmDeletion, model::cancelDeletion) }
     NavHost(navController = navController, startDestination = Routes.NOTES) {
         composable(Routes.NOTES) {
@@ -128,6 +130,9 @@ fun RobbieNavHost(
                 onDiscard = { note: OutboxNote -> model.discard(note) },
                 onSendAgain = model::sendAgain,
                 onDeleteUnsent = model::askDeleteUnsent,
+                onRenameUnsent = model::askRenameUnsent,
+                onNameRecording = { model.askRenameUnsent(it, NOTE_KIND_AUDIO) },
+                onSavedShown = model::savedRecordingShown,
                 onOpenInbox = { navController.navigate(Routes.INBOX) },
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onOpenKnown = { navController.navigate(Routes.KNOWN) },
@@ -180,6 +185,7 @@ fun RobbieNavHost(
             LaunchedEffect(Unit) { model.openAllNotes() }
             AllNotesScreen(
                 state = state,
+                onRenameUnsent = model::askRenameUnsent,
                 onBack = { navController.popBackStack() },
                 onSearch = model::searchNotes,
                 onKind = model::filterNotesByKind,
@@ -234,6 +240,10 @@ fun RobbieNavHost(
                 else -> detail?.id?.takeIf { it == evidenceId }
             }
             LaunchedEffect(shownId) { shownId?.let(model::loadDeletion) }
+            LaunchedEffect(shownId) { if (shownId != null) model.checkRename() }
+            fun renameShown(spaceId: String, title: String?, auto: Boolean): (() -> Unit)? =
+                shownId?.takeIf { state.canRename == true && state.spaces.writable().any { it.id == spaceId } }
+                    ?.let { id -> { model.askRename(Renaming(id, RenameTarget.SERVER, title.orEmpty(), auto)) } }
             val mayDelete = shownId != null && state.deletable?.first == shownId && state.deletable.second.canDelete
             if (written != null && mine) {
                 WrittenNoteScreen(
@@ -247,6 +257,11 @@ fun RobbieNavHost(
                     snackbar = noteSnackbar(state, model),
                     missions = { noteMissions(written.id, written.spaceId) },
                     onCheckProcessed = { model.checkProcessed(written.id) },
+                    onRename = if (unsent != null) {
+                        { model.askRenameUnsent(unsent.rowId, NOTE_KIND_TEXT) }
+                    } else {
+                        renameShown(written.spaceId, written.title, written.titleIsAuto)
+                    },
                     onDelete = when {
                         unsent != null -> ({ model.askDeleteUnsent(unsent.rowId, NOTE_KIND_TEXT, written.spaceId) })
                         mayDelete -> ({ model.askDelete(written.id, NOTE_KIND_TEXT, written.spaceId, evidenceId) })
@@ -276,6 +291,7 @@ fun RobbieNavHost(
                     onUndo = model::undoNoteDecision,
                     onUndoShown = model::undoShown,
                     noteMissions = { noteMissions(detail.id, detail.spaceId) },
+                    onRename = renameShown(detail.spaceId, detail.title, detail.titleIsAuto),
                     onDelete = if (mayDelete) {
                         { model.askDelete(detail.id, NOTE_KIND_AUDIO, detail.spaceId, evidenceId) }
                     } else {
@@ -472,6 +488,9 @@ fun RobbieNavHost(
             val missionId = entry.arguments?.getString("missionId").orEmpty()
             LaunchedEffect(missionId) { model.openMission(missionId) }
             MissionScreen(
+                savedRecording = state.savedRecording,
+                onNameRecording = { model.askRenameUnsent(it, NOTE_KIND_AUDIO) },
+                onSavedShown = model::savedRecordingShown,
                 missionId = missionId,
                 snapshot = state.mission,
                 timeline = state.missionTimeline,

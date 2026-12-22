@@ -311,6 +311,7 @@ class OpenLoopsAndMissionCommandsTest {
         override suspend fun all(): List<PendingCommand> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun setPayload(id: String, payload: String, payloadHash: String) { rows.replaceAll { if (it.clientCommandId == id) it.copy(payload = payload, payloadHash = payloadHash) else it } }
         override suspend fun delete(id: String) { rows.removeAll { it.clientCommandId == id } }
         private fun update(id: String, change: (PendingCommand) -> PendingCommand) {
             val i = rows.indexOfFirst { it.clientCommandId == id }

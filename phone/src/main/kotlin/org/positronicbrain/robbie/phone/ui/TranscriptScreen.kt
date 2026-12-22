@@ -100,6 +100,8 @@ fun TranscriptScreen(
     noteMissions: @Composable () -> Unit,
     /** Null where the note cannot be deleted. */
     onDelete: (() -> Unit)? = null,
+    /** Null where the note cannot be renamed. */
+    onRename: (() -> Unit)? = null,
 ) {
     var editing by rememberSaveable(detail.id) { mutableStateOf(false) }
     var citing by remember(detail.id) { mutableStateOf<TranscriptSegment?>(null) }
@@ -172,6 +174,8 @@ fun TranscriptScreen(
                         detail.titleIsAuto,
                         style = MaterialTheme.typography.titleLarge,
                         maxLines = 1,
+                        modifier = onRename?.takeUnless { editing }
+                            ?.let { Modifier.clickable(onClickLabel = "Rename", onClick = it) } ?: Modifier,
                     )
                 },
                 navigationIcon = {
@@ -187,6 +191,7 @@ fun TranscriptScreen(
                     )
                 },
                 actions = {
+                    if (!editing) onRename?.let { RenameButton(it) }
                     if (editing) {
                         TextButton(
                             onClick = {

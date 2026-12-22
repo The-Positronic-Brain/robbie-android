@@ -2,6 +2,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.foundation.clickable
 import org.positronicbrain.robbie.core.Asked
 import org.positronicbrain.robbie.core.askAgain
 import androidx.lifecycle.repeatOnLifecycle
@@ -54,6 +55,8 @@ fun WrittenNoteScreen(
     onCheckProcessed: suspend () -> Asked = { Asked.DONE },
     /** Null where the note cannot be deleted. */
     onDelete: (() -> Unit)? = null,
+    /** Null where the note cannot be renamed. */
+    onRename: (() -> Unit)? = null,
 ) {
     val check by rememberUpdatedState(onCheckProcessed)
     val lifecycle = LocalLifecycleOwner.current.lifecycle
@@ -68,7 +71,7 @@ fun WrittenNoteScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbar) },
-        topBar = { RobbieTopBar("Note", onBack) },
+        topBar = { RobbieTopBar("Note", onBack) { onRename?.let { RenameButton(it) } } },
     ) { padding ->
         SelectionContainer(Modifier.padding(padding)) {
             LazyColumn(
@@ -81,6 +84,8 @@ fun WrittenNoteScreen(
                         NoteTitle(
                             note.title, note.titleIsAuto,
                             style = MaterialTheme.typography.headlineSmall, maxLines = 6,
+                            modifier = onRename?.let { Modifier.clickable(onClickLabel = "Rename", onClick = it) }
+                                ?: Modifier,
                         )
                         Text(
                             "${dayLabel(note.capturedAt)} ${timeLabel(note.capturedAt)}",

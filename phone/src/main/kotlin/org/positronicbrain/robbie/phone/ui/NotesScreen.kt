@@ -2,6 +2,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.foundation.layout.FlowRow
 import org.positronicbrain.robbie.core.refusedAccept
 import org.positronicbrain.robbie.core.ReviewClaim
 import android.provider.Settings
@@ -180,6 +181,10 @@ fun NotesScreen(
     onDescribeRecording: (title: String, diarize: Boolean) -> Unit,
     onOpenAllNotes: () -> Unit,
     onDismissInterrupted: () -> Unit,
+    /** The row id of an unsent recording or written note, and its kind. */
+    onRenameUnsent: (String, String) -> Unit,
+    onNameRecording: (String) -> Unit,
+    onSavedShown: () -> Unit,
     suggestionCount: Int = 0,
     onOpenSuggestions: () -> Unit = {},
 ) {
@@ -189,6 +194,19 @@ fun NotesScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val motion = rememberMotionEnabled()
+    // What the dock says goes with a recording started from elsewhere too, and is asked again
+    // for the next one however this one stopped.
+    var wasRecording by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(recording) {
+        if (recording) {
+            onDescribeRecording(title, diarize)
+        } else if (wasRecording) {
+            title = ""
+            diarize = false
+        }
+        wasRecording = recording
+    }
+    RecordingSavedMessage(state.savedRecording, snackbar, onNameRecording, onSavedShown)
 
     LaunchedEffect(state.message) {
         state.message?.let {
@@ -256,10 +274,6 @@ fun NotesScreen(
                 },
                 onToggle = {
                     onToggleRecording(title, diarize)
-                    if (recording) {
-                        title = ""
-                        diarize = false
-                    }
                 },
                 onWrite = onWrite,
                 onOpenSearch = onOpenSearch,
@@ -392,6 +406,7 @@ fun NotesScreen(
                         onDiscard = { onDiscard(note) },
                         onSendAgain = { onSendAgain(note.id) },
                         onDelete = { onDeleteUnsent(note.id, NOTE_KIND_AUDIO, note.spaceId) },
+                        onRename = { onRenameUnsent(note.id, NOTE_KIND_AUDIO) },
                         onChoose = { onChooseForRecording(note.id, it) },
                     )
                 }
@@ -400,11 +415,13 @@ fun NotesScreen(
                 items(waitingCommands, key = { "c-${it.clientCommandId}" }) { pending ->
                     PendingCommandRow(
                         pending,
+                        name = state.local.firstOrNull { it.rowId == pending.clientCommandId }?.item?.title,
                         onDismiss = { onDismissCommand(pending) },
                         onReview = onOpenReview,
                         review = state.review,
                         onChoose = { onChooseForCommand(pending.clientCommandId, it) },
                         onDelete = { onDeleteUnsent(pending.clientCommandId, NOTE_KIND_TEXT, pending.spaceId) },
+                        onRename = { onRenameUnsent(pending.clientCommandId, NOTE_KIND_TEXT) },
                     )
                 }
 
@@ -1156,6 +1173,7 @@ private fun QueuedRow(
     onChoose: (String) -> Unit,
     onSendAgain: () -> Unit,
     onDelete: () -> Unit,
+    onRename: () -> Unit,
 ) {
     val held = needsChoice(note.accountId, note.spaceId, note.state == OutboxNote.STATE_PENDING)
     val refused = note.state == OutboxNote.STATE_REFUSED
@@ -1183,6 +1201,10 @@ private fun QueuedRow(
             Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
         if (held) ChooseSpaceButton(onChoose)
+        // Until the upload starts; after that the server is asked, from the note.
+        if (refused || (note.uploadId == null && note.state != OutboxNote.STATE_SENT)) {
+            TextButton(onClick = onRename, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Rename") }
+        }
         if (refused) {
             Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                 TextButton(onClick = onSendAgain, contentPadding = PaddingValues(horizontal = 0.dp)) {
@@ -1215,11 +1237,14 @@ private fun describe(note: OutboxNote): String = when {
 @Composable
 private fun PendingCommandRow(
     command: PendingCommand,
+    /** What a written note is called, when it has been named. */
+    name: String?,
     onDismiss: () -> Unit,
     onChoose: (String) -> Unit,
     onReview: () -> Unit,
     review: List<ReviewClaim>?,
     onDelete: () -> Unit,
+    onRename: () -> Unit,
 ) {
     val held = needsChoice(command.accountId, command.spaceId, command.state == PendingCommand.STATE_PENDING)
     val refused = command.state == PendingCommand.STATE_REFUSED
@@ -1230,7 +1255,7 @@ private fun PendingCommandRow(
         color = if (refused) g.danger else g.claim,
     ) {
         val refusal = if (refused && command.commandType == "claim.accept") refusedAccept(command, review) else null
-        Text(refusal?.title ?: describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
+        Text(refusal?.title ?: name ?: describeCommand(command.commandType), style = MaterialTheme.typography.titleSmall)
         if (refusal != null) {
             Text("Not accepted", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
@@ -1254,6 +1279,9 @@ private fun PendingCommandRow(
         }
         if (held) ChooseSpaceButton(onChoose)
         if (command.commandType == "capture.create" && command.state == PendingCommand.STATE_PENDING) {
+            if (command.attempts == 0) {
+                TextButton(onClick = onRename, contentPadding = PaddingValues(horizontal = 0.dp)) { Text("Rename") }
+            }
             TextButton(onClick = onDelete, contentPadding = PaddingValues(horizontal = 0.dp)) {
                 Text("Delete note", color = g.danger)
             }
@@ -1302,9 +1330,9 @@ private fun describeCommand(commandType: String): String = when (commandType) {
  * orbit turns and breathes with the microphone level, the only honest answer to "is this thing
  * hearing me". With animations off it holds still and the level shows as bars alone.
  *
- * Title and "more than one person" appear only while recording, and are read when it stops, so
- * the first tap is never delayed by a form.
+ * The name field appears only while recording, so the first tap is never delayed by a form.
  */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 private fun CaptureDock(
     recording: Boolean,
@@ -1372,30 +1400,18 @@ private fun CaptureDock(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable(role = Role.Switch) { onDiarizeChange(!diarize) },
-                ) {
-                    // Off by default: it roughly doubles the work on the server and most notes
-                    // are one voice (ADR 0018).
-                    Text(
-                        "More than one person speaking",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Switch(checked = diarize, onCheckedChange = null)
-                }
             }
 
-            DestinationChip(
-                destination,
-                onChooseDestination,
-                Modifier.align(Alignment.CenterHorizontally).padding(top = 4.dp),
-                locked = recording,
-            )
+            // Side by side, and on two lines when the text is large.
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+            ) {
+                DestinationChip(destination, onChooseDestination, locked = recording)
+                // Off by default: it roughly doubles the work on the server (ADR 0018).
+                VoicesChip(diarize, onDiarizeChange)
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -1440,7 +1456,8 @@ private fun DockAction(icon: Int, label: String, description: String, enabled: B
                 role = Role.Button
                 if (!enabled) stateDescription = "Unavailable while recording"
             }
-            .size(width = 76.dp, height = 64.dp)
+            .widthIn(min = 76.dp)
+            .heightIn(min = 64.dp)
             .padding(top = 8.dp),
     ) {
         Icon(

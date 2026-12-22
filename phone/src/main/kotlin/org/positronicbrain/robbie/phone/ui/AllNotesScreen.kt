@@ -73,6 +73,8 @@ fun AllNotesScreen(
     onRefresh: () -> Unit,
     onMore: () -> Unit,
     onOpen: (String) -> Unit,
+    /** Row id and kind of something that has not been sent. */
+    onRenameUnsent: (String, String) -> Unit,
 ) {
     val all = state.allNotes
     val spaces = state.viewFilter?.let(::listOf) ?: state.spaces.map { it.id }
@@ -160,6 +162,10 @@ fun AllNotesScreen(
                                     preview = true,
                                     status = "On this phone",
                                 )
+                                TextButton(
+                                    onClick = { onRenameUnsent(local.rowId, local.item.kind) },
+                                    modifier = Modifier.padding(start = SPINE_WIDTH + 4.dp).heightIn(min = 48.dp),
+                                ) { Text("Rename") }
                             }
                         }
                     }

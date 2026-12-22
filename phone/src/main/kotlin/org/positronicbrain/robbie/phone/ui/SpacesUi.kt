@@ -100,6 +100,37 @@ fun DestinationChip(
     }
 }
 
+/** How many people speak, said before, during or instead of looking for it afterwards. */
+@Composable
+fun VoicesChip(several: Boolean, onChange: (Boolean) -> Unit, modifier: Modifier = Modifier) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(
+        checked = several,
+        onCheckedChange = onChange,
+        shape = RoundedCornerShape(24.dp),
+        color = if (several) scheme.primary else scheme.surface,
+        contentColor = if (several) scheme.onPrimary else scheme.onSurface,
+        border = BorderStroke(1.dp, if (several) scheme.primary else scheme.outline),
+        modifier = modifier.heightIn(min = 48.dp).semantics {
+            role = Role.Switch
+            contentDescription = "Several people speaking"
+        },
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp).clearAndSetSemantics { },
+        ) {
+            Icon(
+                painterResource(if (several) R.drawable.ic_lucide_users else R.drawable.ic_lucide_user),
+                contentDescription = null,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(if (several) "Several voices" else "One voice", style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
 /** For an item held back because nothing said where it should go. */
 @Composable
 fun ChooseSpaceButton(onChoose: (String) -> Unit) {

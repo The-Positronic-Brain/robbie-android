@@ -53,6 +53,9 @@ class RobbieApp : Application() {
     private val pairingPostLock = Any()
     private val fence by lazy { CacheFence({ pairing }, { accounts.version }) }
 
+    /** A recording stopped on this phone that the person has not been told of yet. */
+    val savedRecording = MutableStateFlow<String?>(null)
+
     /** Outlives any screen: what must finish once started. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -249,7 +252,10 @@ class RobbieApp : Application() {
             Dispatchers.IO,
             Executors.newSingleThreadExecutor().asCoroutineDispatcher(),
             SystemClock::elapsedRealtime,
-            onFiled = { UploadWorker.enqueue(this) },
+            onFiled = {
+                savedRecording.value = it.nameWithoutExtension
+                UploadWorker.enqueue(this)
+            },
         )
     }
 

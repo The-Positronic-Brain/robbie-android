@@ -185,6 +185,34 @@ class BrainClient(
         DeletionPreview.serializer(),
     )
 
+    suspend fun renameNote(evidenceId: String, title: String?): RenameResult = decode(
+        send { h ->
+            val body = buildJsonObject { put("title", title) }.toString()
+            Request.Builder().url(url("v1", "evidence", evidenceId)).headers(h)
+                .patch(body.toRequestBody("application/json".toMediaType())).build()
+        },
+        RenameResult.serializer(),
+    )
+
+    /**
+     * Whether this server can rename. It is asked about a note that cannot exist, with a title
+     * that is neither a string nor null, so nothing can change: a server with the route refuses
+     * the body, one without it has no such address. Null when it gave neither answer.
+     */
+    suspend fun canRenameNotes(): Boolean? = try {
+        send { h ->
+            Request.Builder().url(url("v1", "evidence", NO_EVIDENCE)).headers(h)
+                .patch("""{"title":{}}""".toRequestBody("application/json".toMediaType())).build()
+        }
+        null
+    } catch (error: BrainError) {
+        when (error.status) {
+            400, 422 -> true
+            404, 405 -> false
+            else -> null
+        }
+    }
+
     override suspend fun deleteEvidence(evidenceId: String): DeletionResult = decode(
         send { h ->
             Request.Builder().url(url("v1", "evidence", evidenceId)).headers(h).delete().build()
@@ -708,6 +736,8 @@ class BrainClient(
     }
 
     companion object {
+        private const val NO_EVIDENCE = "00000000-0000-0000-0000-000000000000"
+
         fun defaultHttp(): OkHttpClient = OkHttpClient.Builder()
             // Generous, because a chunk on a weak connection is slow rather than broken, and a
             // short timeout here costs the whole chunk and the battery spent sending it.

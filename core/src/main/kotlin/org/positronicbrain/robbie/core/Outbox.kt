@@ -135,6 +135,9 @@ interface OutboxDao {
     @Query("UPDATE outbox_notes SET spaceId = :spaceId WHERE id = :id")
     suspend fun setSpace(id: String, spaceId: String)
 
+    @Query("UPDATE outbox_notes SET title = :title, diarize = :diarize WHERE id = :id")
+    suspend fun describe(id: String, title: String?, diarize: Boolean)
+
     @Query("UPDATE outbox_notes SET title = NULL WHERE id = :id")
     suspend fun clearTitle(id: String)
 

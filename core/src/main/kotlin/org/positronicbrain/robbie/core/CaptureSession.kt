@@ -35,7 +35,7 @@ class CaptureSession(
     private val shutdown: CoroutineDispatcher,
     /** Monotonic milliseconds, for the duration. */
     private val elapsed: () -> Long,
-    private val onFiled: () -> Unit,
+    private val onFiled: (File) -> Unit,
 ) {
     interface Microphone {
         /** False when it could not start. */
@@ -72,7 +72,11 @@ class CaptureSession(
      */
     fun tap(title: String? = null, diarize: Boolean = false, start: () -> Unit) {
         when (phase) {
-            CapturePhase.IDLE -> start()
+            // Said before the first word is kept, so that any way of stopping has it.
+            CapturePhase.IDLE -> {
+                start()
+                describe(title, diarize)
+            }
             CapturePhase.STARTING, CapturePhase.RECORDING -> {
                 describe(title, diarize)
                 stop()
@@ -153,7 +157,7 @@ class CaptureSession(
                 }
             }.getOrDefault(false)
             done(closing)
-            if (filed) onFiled()
+            if (filed) onFiled(closing.file)
         }
     }
 

@@ -343,6 +343,78 @@ class UploaderTest {
 
     private fun server() = FakeServer(declaredBytes = 40_000)
 
+    @Test
+    fun `a name and voices given before the upload go with it`() = runTest {
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 40_000)
+        val uploader = Uploader(dao) { server }
+
+        assertEquals(Naming.Done, uploader.describe("n1", "Call with Lucia", true))
+        uploader.drain()
+
+        assertEquals("Call with Lucia", server.declared?.title)
+        assertEquals(true, server.declared?.diarize)
+        assertEquals(Naming.Sent("ev-1"), uploader.describe("n1", "Later", false))
+        assertEquals("Call with Lucia", dao.rows.single().title)
+    }
+
+    @Test
+    fun `nothing changes once the session has been asked for`() = runTest {
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 40_000)
+        val hold = CompletableDeferred<Unit>()
+        server.openHold = hold
+        val uploader = Uploader(dao) { server }
+        val draining = async { uploader.drain() }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(Naming.Sending, uploader.describe("n1", "Too late", true))
+        hold.complete(Unit)
+        draining.await()
+
+        assertEquals("a note", dao.rows.single().title)
+    }
+
+    @Test
+    fun `an interrupted upload keeps its name, a refused one can be renamed`() = runTest {
+        dao.rows += note(uploadId = "up-1")
+        dao.rows += note(id = "n2", uploadId = "up-2").copy(state = OutboxNote.STATE_REFUSED)
+        val uploader = Uploader(dao) { null }
+
+        assertEquals(Naming.Sending, uploader.describe("n1", "New", false))
+        assertEquals(Naming.Done, uploader.describe("n2", "New", false))
+        assertEquals(Naming.Gone, uploader.describe("n3", "New", false))
+    }
+
+    @Test
+    fun `a session that could not be opened leaves the recording to be named`() = runTest {
+        dao.rows += note()
+        val server = FakeServer(declaredBytes = 40_000, failWith = BrainError(ProblemDetails(status = 503)))
+        val uploader = Uploader(dao) { server }
+        uploader.drain()
+
+        assertEquals(Naming.Done, uploader.describe("n1", null, false))
+    }
+
+    @Test
+    fun `a note named while an earlier one is being sent goes with its new name`() = runTest {
+        dao.rows += note()
+        val later = folder.newFile("later.ogg").apply { writeBytes(ByteArray(40_000) { 7 }) }
+        dao.rows += note(id = "n2").copy(filePath = later.absolutePath)
+        val server = FakeServer(declaredBytes = 40_000)
+        val hold = CompletableDeferred<Unit>()
+        server.openHold = hold
+        val uploader = Uploader(dao) { server }
+        val draining = async { uploader.drain() }
+        testScheduler.advanceUntilIdle()
+
+        assertEquals(Naming.Done, uploader.describe("n2", "Porto", false))
+        hold.complete(Unit)
+        draining.await()
+
+        assertEquals("Porto", server.declared?.title)
+    }
+
     // -- fakes ---------------------------------------------------------------
 
     private class FakeServer(
@@ -352,6 +424,9 @@ class UploaderTest {
         private val failWith: BrainError? = null,
     ) : UploadApi {
         var sessionsOpened = 0
+        var declared: CreateUploadBody? = null
+        /** Keeps the next session unanswered until completed. */
+        var openHold: CompletableDeferred<Unit>? = null
         var attempts = 0
         var firstOffset: Long? = null
         var existingStatus = "open"
@@ -375,6 +450,8 @@ class UploaderTest {
 
         override suspend fun createUpload(body: CreateUploadBody): UploadSession {
             attempts += 1
+            declared = body
+            openHold?.let { openHold = null; it.await() }
             failWith?.let { throw it }
             sessionsOpened += 1
             received = 0
@@ -440,6 +517,7 @@ class UploaderTest {
         override suspend fun all(): List<OutboxNote> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun describe(id: String, title: String?, diarize: Boolean) { rows.replaceAll { if (it.id == id) it.copy(title = title, diarize = diarize) else it } }
         override suspend fun clearTitle(id: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
         override suspend fun count(id: String): Int = rows.count { it.id == id }

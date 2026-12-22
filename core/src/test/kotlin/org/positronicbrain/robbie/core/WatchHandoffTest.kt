@@ -160,6 +160,7 @@ class WatchHandoffTest {
         override suspend fun all(): List<OutboxNote> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun describe(id: String, title: String?, diarize: Boolean) { rows.replaceAll { if (it.id == id) it.copy(title = title, diarize = diarize) else it } }
         override suspend fun clearTitle(id: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
         override suspend fun count(id: String): Int = rows.count { it.id == id }

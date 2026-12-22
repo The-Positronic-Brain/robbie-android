@@ -69,6 +69,24 @@ class CommandSender(
         return answered()
     }
 
+    /**
+     * Name a written note that has not left. One already submitted keeps what it was sent
+     * with: the same command id with other words would be a different command.
+     */
+    suspend fun rename(id: String, title: String?): Naming = gate.withLock {
+        val command = dao.all().firstOrNull { it.clientCommandId == id } ?: return@withLock Naming.Gone
+        val evidenceId = command.evidenceId
+        when {
+            command.state == PendingCommand.STATE_SENT && evidenceId != null -> Naming.Sent(evidenceId)
+            command.state == PendingCommand.STATE_PENDING && command.attempts > 0 -> Naming.Sending
+            else -> {
+                val next = retitled(command, title)
+                dao.setPayload(id, next.payload, next.payloadHash)
+                Naming.Done
+            }
+        }
+    }
+
     suspend fun drain(): Result {
         var total = gate.withLock { drainOnce() }
         if (total.followUps > 0) {

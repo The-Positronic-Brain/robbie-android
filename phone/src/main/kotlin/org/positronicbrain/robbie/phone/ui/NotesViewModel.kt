@@ -1,5 +1,9 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.RenameResult
+import org.positronicbrain.robbie.core.renameProblem
+import org.positronicbrain.robbie.core.noteName
+import org.positronicbrain.robbie.core.Naming
 import org.positronicbrain.robbie.core.label
 import org.positronicbrain.robbie.core.Asked
 import org.positronicbrain.robbie.core.askedWithout
@@ -250,6 +254,12 @@ data class NotesState(
     val undo: Undo? = null,
     /** What deleting the open note would do, once the server has said; by evidence id. */
     val deletable: Pair<String, DeletionPreview>? = null,
+    /** The name being edited. */
+    val renaming: Renaming? = null,
+    /** Whether the server can rename. Null until it has been asked. */
+    val canRename: Boolean? = null,
+    /** The row of a recording just stopped, until the person has been told. */
+    val savedRecording: String? = null,
     /** The deletion being confirmed. */
     val deletion: PendingDeletion? = null,
     /** The ids a note just deleted was shown under: its screen closes and says so. */
@@ -335,6 +345,9 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     init {
         _state.value = _state.value.copy(paired = app.credentials.load() != null)
+        viewModelScope.launch {
+            app.savedRecording.collect { _state.value = _state.value.copy(savedRecording = it) }
+        }
         viewModelScope.launch {
             dao.watchAll().collect {
                 allQueued = it
@@ -2255,6 +2268,113 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             UploadWorker.enqueue(app)
             sendWhatIsWaiting(started)
         }
+    }
+
+    // --- Naming a note -------------------------------------------------------------------------
+
+    fun savedRecordingShown() {
+        app.savedRecording.value = null
+    }
+
+    fun checkRename() {
+        if (_state.value.canRename != null) return
+        val started = pairing
+        val client = app.client() ?: return
+        viewModelScope.launch {
+            val can = runCatching { client.canRenameNotes() }.getOrNull()
+            if (started == pairing && can != null) _state.value = _state.value.copy(canRename = can)
+        }
+    }
+
+    fun askRename(asked: Renaming) {
+        _state.value = _state.value.copy(renaming = asked)
+    }
+
+    fun askRenameUnsent(rowId: String, kind: String) {
+        viewModelScope.launch {
+            val asked = if (kind == NOTE_KIND_TEXT) {
+                val title = _state.value.local.firstOrNull { it.rowId == rowId }?.item?.title
+                Renaming(rowId, RenameTarget.WRITTEN, title.orEmpty())
+            } else {
+                val note = dao.all().firstOrNull { it.id == rowId } ?: return@launch
+                Renaming(rowId, RenameTarget.RECORDING, note.title.orEmpty(), voices = note.diarize)
+            }
+            askRename(asked)
+        }
+    }
+
+    fun cancelRename() {
+        if (_state.value.renaming?.busy != true) _state.value = _state.value.copy(renaming = null)
+    }
+
+    fun rename(typed: String, voices: Boolean?) {
+        val asked = _state.value.renaming ?: return
+        if (asked.busy) return
+        val started = pairing
+        val title = noteName(typed)
+        _state.value = _state.value.copy(renaming = asked.copy(busy = true, error = null))
+        fun show(dialog: Renaming?) {
+            if (started == pairing) _state.value = _state.value.copy(renaming = dialog)
+        }
+        fun failed(words: String, dialog: Renaming = asked) = show(dialog.copy(busy = false, error = words))
+        viewModelScope.launch {
+            try {
+                val here = when (asked.target) {
+                    RenameTarget.RECORDING -> app.uploader.describe(asked.id, title, voices == true)
+                    RenameTarget.WRITTEN -> app.commands.rename(asked.id, title)
+                    RenameTarget.SERVER -> Naming.Sent(asked.id)
+                }
+                when (here) {
+                    Naming.Done -> {
+                        _state.value.written?.takeIf { asked.target == RenameTarget.WRITTEN }?.let {
+                            _state.value = _state.value.copy(written = it.copy(title = title))
+                        }
+                        show(null)
+                    }
+                    Naming.Gone -> show(null)
+                    Naming.Sending -> failed("It is being sent. Rename it once it has arrived.")
+                    is Naming.Sent -> {
+                        val client = app.client() ?: return@launch failed("Connect to rename this note.")
+                        val there = asked.copy(id = here.evidenceId, target = RenameTarget.SERVER, voices = null)
+                        if (voices != asked.voices) {
+                            return@launch failed("It had already been sent, so the voices cannot change.", there)
+                        }
+                        if (client.canRenameNotes() == false) {
+                            return@launch failed("This server cannot rename a note once it is sent.", there)
+                        }
+                        val result = client.renameNote(here.evidenceId, title)
+                        if (started != pairing) return@launch
+                        renamed(here.evidenceId, result)
+                        show(null)
+                    }
+                }
+            } catch (error: kotlinx.coroutines.CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failed(renameProblem(error))
+            }
+        }
+    }
+
+    /** The server has the new name: show it without waiting for the lists to be read again. */
+    private suspend fun renamed(id: String, result: RenameResult) {
+        fun NoteListItem.named() =
+            if (this.id == id) copy(title = result.title, titleIsAuto = result.titleIsAuto) else this
+        val state = _state.value
+        _state.value = state.copy(
+            notes = state.notes.map { it.named() },
+            allNotes = state.allNotes.copy(page = state.allNotes.page.copy(items = state.allNotes.page.items.map { it.named() })),
+            open = state.open?.let {
+                if (it.id == id) it.copy(title = result.title, titleIsAuto = result.titleIsAuto) else it
+            },
+            written = state.written?.let {
+                if (it.id == id) it.copy(title = result.title, titleIsAuto = result.titleIsAuto) else it
+            },
+        )
+        // A row that still stands in for the note in the lists.
+        dao.all().filter { it.evidenceId == id }.forEach { dao.describe(it.id, result.title, it.diarize) }
+        refresh()
+        if (_state.value.allNotes.opened) reloadNotes()
     }
 
     // --- Deleting a note -----------------------------------------------------------------------

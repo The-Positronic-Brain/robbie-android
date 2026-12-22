@@ -107,6 +107,18 @@ class CaptureSessionTest {
     }
 
     @Test
+    fun `voices chosen before recording survive a stop that says nothing`() = runTest {
+        val session = session()
+        session.press("a", diarize = true)
+        session.begin(Mic(), listener)
+        advanceUntilIdle()
+        session.stop()
+        advanceUntilIdle()
+
+        assertTrue(dao.rows.single().diarize)
+    }
+
+    @Test
     fun `closing runs off the main thread and ends with the row, then the events`() = runTest {
         val session = session()
         session.press("a")
@@ -228,6 +240,7 @@ class CaptureSessionTest {
         override suspend fun all(): List<OutboxNote> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun describe(id: String, title: String?, diarize: Boolean) { rows.replaceAll { if (it.id == id) it.copy(title = title, diarize = diarize) else it } }
         override suspend fun clearTitle(id: String) = Unit
         override suspend fun delete(id: String) { rows.removeAll { it.id == id } }
         override suspend fun count(id: String): Int = rows.count { it.id == id }

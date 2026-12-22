@@ -34,6 +34,27 @@ class Uploader(
     /** Held around each chunk, so a deletion never runs while bytes are on the way. */
     private val gate = Mutex()
 
+    /** Recordings whose session is being asked for: what they are called has already left. */
+    private val opening = mutableSetOf<String>()
+
+    /**
+     * Name a recording and say how many speak, while the server has not been told of it. The
+     * upload says both once, when its session opens.
+     */
+    suspend fun describe(id: String, title: String?, diarize: Boolean): Naming = gate.withLock {
+        val note = dao.all().firstOrNull { it.id == id } ?: return@withLock Naming.Gone
+        val evidenceId = note.evidenceId
+        when {
+            note.state == OutboxNote.STATE_SENT && evidenceId != null -> Naming.Sent(evidenceId)
+            // A refused one is sent again from the start, in a new session.
+            note.state != OutboxNote.STATE_REFUSED && (id in opening || note.uploadId != null) -> Naming.Sending
+            else -> {
+                dao.describe(id, title, diarize)
+                Naming.Done
+            }
+        }
+    }
+
     /**
      * Delete a recording not known to be on the server. Once this returns [Removal.Erased] no
      * drain will send it: every chunk is preceded by a look for its row.
@@ -220,7 +241,20 @@ class Uploader(
     private fun UploadSession.isPast(): Boolean =
         runCatching { OffsetDateTime.parse(expiresAt).toInstant().isBefore(Instant.now()) }.getOrDefault(false)
 
-    private suspend fun open(client: UploadApi, note: OutboxNote): UploadSession {
+    private suspend fun open(client: UploadApi, queued: OutboxNote): UploadSession {
+        // Read again: it may have been named since the queue was.
+        val note = gate.withLock {
+            opening.add(queued.id)
+            dao.all().firstOrNull { it.id == queued.id } ?: queued
+        }
+        try {
+            return openAs(client, note)
+        } finally {
+            gate.withLock { opening.remove(queued.id) }
+        }
+    }
+
+    private suspend fun openAs(client: UploadApi, note: OutboxNote): UploadSession {
         val session = client.createUpload(
             CreateUploadBody(
                 spaceId = note.spaceId,

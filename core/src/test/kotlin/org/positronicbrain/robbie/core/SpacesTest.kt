@@ -636,6 +636,7 @@ class SpacesTest {
         override suspend fun all() = rows.values.toList()
         override suspend fun claim(id: String, accountId: String) = change(id) { it.copy(accountId = accountId) }
         override suspend fun setSpace(id: String, spaceId: String) = change(id) { it.copy(spaceId = spaceId) }
+        override suspend fun describe(id: String, title: String?, diarize: Boolean) = change(id) { it.copy(title = title, diarize = diarize) }
         override suspend fun clearTitle(id: String) = change(id) { it.copy(title = null) }
         override suspend fun delete(id: String) { rows.remove(id) }
         override suspend fun count(id: String) = if (id in rows) 1 else 0
@@ -667,6 +668,7 @@ class SpacesTest {
         override suspend fun all() = rows.toList()
         override suspend fun claim(id: String, accountId: String) = change(id) { it.copy(accountId = accountId) }
         override suspend fun setSpace(id: String, spaceId: String) = change(id) { it.copy(spaceId = spaceId) }
+        override suspend fun setPayload(id: String, payload: String, payloadHash: String) = change(id) { it.copy(payload = payload, payloadHash = payloadHash) }
         override suspend fun delete(id: String) { rows.removeAll { it.clientCommandId == id } }
         override suspend fun setEvidence(id: String, evidenceId: String) = change(id) { it.copy(evidenceId = evidenceId) }
         override suspend fun setListed(id: String) = change(id) { it.copy(listed = true) }

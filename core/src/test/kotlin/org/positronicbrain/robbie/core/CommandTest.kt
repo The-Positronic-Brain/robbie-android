@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.core
 
+import org.junit.Assert.assertFalse
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.async
@@ -289,6 +290,7 @@ class CommandSenderTest {
         override suspend fun all(): List<PendingCommand> = rows.toList()
         override suspend fun claim(id: String, accountId: String) = Unit
         override suspend fun setSpace(id: String, spaceId: String) = Unit
+        override suspend fun setPayload(id: String, payload: String, payloadHash: String) { rows.replaceAll { if (it.clientCommandId == id) it.copy(payload = payload, payloadHash = payloadHash) else it } }
         override suspend fun delete(id: String) {
             rows.removeAll { it.clientCommandId == id }
         }
@@ -376,6 +378,33 @@ class CommandSenderTest {
 
         assertTrue(server.sent.isEmpty())
         assertTrue(dao.rows.isEmpty())
+    }
+
+    @Test
+    fun `a written note that has not left takes another name, and none`() = runTest {
+        val note = written()
+        val dao = FakeCommandDao(note)
+        val sender = CommandSender(dao) { null }
+
+        assertEquals(Naming.Done, sender.rename(note.clientCommandId, "Porto"))
+        val named = dao.row(note.clientCommandId)
+        assertTrue("\"title\":\"Porto\"" in named.payload)
+        assertEquals(hashPayload(Json.parseToJsonElement(named.payload)), named.payloadHash)
+
+        sender.rename(note.clientCommandId, null)
+        assertFalse("title" in dao.row(note.clientCommandId).payload)
+    }
+
+    @Test
+    fun `a written note already submitted or sent is not rewritten`() = runTest {
+        val submitted = written().copy(attempts = 1)
+        val sent = written().copy(state = PendingCommand.STATE_SENT, evidenceId = "ev-9")
+        val dao = FakeCommandDao(submitted, sent)
+        val sender = CommandSender(dao) { null }
+
+        assertEquals(Naming.Sending, sender.rename(submitted.clientCommandId, "Porto"))
+        assertEquals(Naming.Sent("ev-9"), sender.rename(sent.clientCommandId, "Porto"))
+        assertEquals(submitted.payload, dao.row(submitted.clientCommandId).payload)
     }
 
     @Test

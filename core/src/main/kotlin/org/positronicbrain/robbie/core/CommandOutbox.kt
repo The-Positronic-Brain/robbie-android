@@ -11,6 +11,9 @@ import java.util.UUID
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
@@ -187,6 +190,9 @@ interface CommandDao {
     @Query("UPDATE pending_commands SET spaceId = :spaceId WHERE clientCommandId = :id")
     suspend fun setSpace(id: String, spaceId: String)
 
+    @Query("UPDATE pending_commands SET payload = :payload, payloadHash = :payloadHash WHERE clientCommandId = :id")
+    suspend fun setPayload(id: String, payload: String, payloadHash: String)
+
     @Query("DELETE FROM pending_commands WHERE clientCommandId = :id")
     suspend fun delete(id: String)
 }
@@ -205,6 +211,16 @@ val IN_QUEUE_ORDER: Comparator<PendingCommand> = compareBy({ it.queueOrder }, { 
  * It also keeps kotlinx.serialization out of `:phone` entirely, which is the honest boundary:
  * the phone module renders and collects input, and knows nothing about how a command is spelled.
  */
+
+/** [command], a queued `capture.create`, with another title or none. */
+fun retitled(command: PendingCommand, title: String?): PendingCommand {
+    val payload = JsonObject(
+        Json.parseToJsonElement(command.payload).jsonObject.toMutableMap().apply {
+            if (title == null) remove("title") else put("title", JsonPrimitive(title))
+        },
+    )
+    return command.copy(payload = Json.encodeToString(JsonElement.serializer(), payload), payloadHash = hashPayload(payload))
+}
 
 /** `transcript.correct` (§3.9) — the lines a person changed, and nothing else. */
 fun transcriptCorrectionCommand(
