@@ -1280,7 +1280,8 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             if (started != pairing) return@launch
 
             _state.value = _state.value.copy(
-                open = shown ?: _state.value.open,
+                // Only over the same note: the person may have opened another while this was sent.
+                open = _state.value.open?.let { if (it.id == evidenceId) shown ?: it else it },
                 savingTranscript = false,
                 message = when {
                     refused != null -> null
