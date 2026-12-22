@@ -134,6 +134,7 @@ class Uploader(
                 contentHash = note.contentHash,
                 title = note.title,
                 durationMs = note.durationMs,
+                missionId = note.missionId,
                 diarize = if (note.diarize) true else null,
                 occurredAt = Instant.ofEpochMilli(note.recordedAtEpochMs).toString(),
             ),

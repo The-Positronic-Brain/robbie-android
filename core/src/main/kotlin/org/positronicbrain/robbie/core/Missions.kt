@@ -98,6 +98,10 @@ data class MissionSnapshot(
     @SerialName("claims_needing_review") val claimsNeedingReview: List<MissionClaimInDoubt> = emptyList(),
     @SerialName("open_contradictions") val openContradictions: List<MissionContradiction> = emptyList(),
     val artifacts: List<MissionArtifact> = emptyList(),
+    /** Null from a server that predates notes in missions (ADR 0027). */
+    @SerialName("linked_notes") val linkedNotes: List<LinkedNote>? = null,
+    @SerialName("suggested_notes") val suggestedNotes: List<SuggestedNote> = emptyList(),
+    val entities: List<MissionEntity> = emptyList(),
 )
 
 /**
@@ -565,6 +569,15 @@ fun followUpCommandId(createId: String): String =
  */
 fun refusalReason(commandType: String, problem: ProblemDetails?): String {
     val detail = problem?.detail?.takeIf { it.isNotBlank() } ?: problem?.title
+    if (commandType == "mission.dismiss_note" && problem?.status == 409) {
+        return "That note was already linked to the mission, so it stays."
+    }
+    if (commandType.endsWith("_note") && problem?.status == 409) {
+        return "Someone decided about that note and mission more recently. Their decision stands."
+    }
+    if (commandType.endsWith("_note") && problem?.status == 404) {
+        return "That note or mission is gone, or they are no longer in the same space."
+    }
     if (commandType.startsWith("mission.")) {
         when (problem?.status) {
             409 -> return "The mission changed somewhere else in the meantime. Showing the latest; try again."

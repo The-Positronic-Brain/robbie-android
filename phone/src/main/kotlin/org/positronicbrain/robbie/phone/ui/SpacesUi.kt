@@ -53,7 +53,7 @@ val LocalSpaces = compositionLocalOf<List<Space>> { emptyList() }
 private fun spaceIcon(space: Space): Int =
     if (space.isPersonal) R.drawable.ic_lucide_lock else R.drawable.ic_lucide_users
 
-private fun audience(space: Space): String = if (space.isPersonal) "Only you" else "Shared"
+internal fun audience(space: Space): String = if (space.isPersonal) "Only you" else "Shared"
 
 /**
  * Where the next capture goes, always in sight. Nothing at all while there is only one place it

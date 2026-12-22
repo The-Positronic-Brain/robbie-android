@@ -5,6 +5,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -41,7 +48,13 @@ data class NotesPage(
     val total: Int = 0,
     val nextCursor: String? = null,
     val source: NotesSource = NotesSource.SERVER,
+    /** What was asked for: [nextCursor] means nothing for any other query. */
+    val query: NotesQuery? = null,
 )
+
+/** The same question, whatever order the spaces came in. */
+fun NotesQuery.sameAs(other: NotesQuery): Boolean =
+    spaceIds.toSet() == other.spaceIds.toSet() && kind == other.kind && text.trim() == other.text.trim()
 
 private fun instantOf(iso: String): Instant = runCatching { Instant.parse(iso) }.getOrDefault(Instant.EPOCH)
 
@@ -81,22 +94,76 @@ private fun List<NoteListItem>.matching(query: NotesQuery, body: (NoteListItem) 
 
 suspend fun NotesApi.firstPage(query: NotesQuery, limit: Int = NOTES_PAGE): NotesPage = try {
     val page = notes(query, null, limit)
-    NotesPage(page.items, page.total, page.nextCursor, NotesSource.SERVER)
+    NotesPage(page.items, page.total, page.nextCursor, NotesSource.SERVER, query)
 } catch (error: BrainError) {
     if (error.status != 404) throw error
     val voice = listVoiceNotes(query.spaceIds).items.map { it.asNote() }.matching(query).newestNotesFirst()
-    NotesPage(voice, voice.size, null, NotesSource.OLD_SERVER)
+    NotesPage(voice, voice.size, null, NotesSource.OLD_SERVER, query)
 }
 
-/** [page] with the next one appended; unchanged when there is no next. */
+/** [page] with the next one appended; unchanged when there is no next for this [query]. */
 suspend fun NotesApi.nextPage(query: NotesQuery, page: NotesPage, limit: Int = NOTES_PAGE): NotesPage {
     val cursor = page.nextCursor ?: return page
+    if (page.query?.sameAs(query) == false) return page
     val next = notes(query, cursor, limit)
     return page.copy(
         items = (page.items + next.items).distinctBy { it.id },
         total = next.total,
         nextCursor = next.nextCursor,
     )
+}
+
+/**
+ * One more page, handed to [publish] (null when it could not be had), and every note it brought
+ * confirmed as listed, so a copy waiting on this phone steps back wherever in the list it is.
+ */
+suspend fun NotesApi.moreNotes(
+    query: NotesQuery,
+    page: NotesPage,
+    outbox: OutboxDao,
+    commands: CommandDao,
+    publish: (NotesPage?) -> Unit,
+) {
+    val next = try {
+        nextPage(query, page)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        null
+    }
+    publish(next)
+    // After it is on screen: never a moment with the note in neither place.
+    if (next != null) confirmListed(outbox, commands, next.items)
+}
+
+/**
+ * Lets overlapping refreshes finish in any order: one that started before what is already
+ * published is dropped, before it writes or shows anything.
+ */
+class LatestOnly {
+    private val issued = AtomicLong()
+    private var published = 0L
+    private val lock = Mutex()
+
+    /** Taken before asking the server. */
+    fun begin(): Long = issued.incrementAndGet()
+
+    suspend fun publish(ticket: Long, write: suspend () -> Unit): Boolean = lock.withLock {
+        if (ticket < published) return@withLock false
+        published = ticket
+        write()
+        true
+    }
+
+    /**
+     * What to show when [ticket] failed: nothing if a later one got through, and it supersedes
+     * nothing, so an earlier one still in flight may yet publish.
+     */
+    suspend fun unlessSuperseded(ticket: Long, write: suspend () -> Unit): Boolean = lock.withLock {
+        if (ticket < published) return@withLock false
+        write()
+        true
+    }
 }
 
 /** The search this phone can do alone, over what it saved. [body] adds the saved full text. */
@@ -138,6 +205,7 @@ fun localNotes(recordings: List<OutboxNote>, commands: List<PendingCommand>): Li
                 capturedAt = Instant.ofEpochMilli(row.recordedAtEpochMs).toString(),
                 ingestState = "received",
                 durationMs = row.durationMs,
+                missionId = row.missionId,
             ),
         )
     }
@@ -155,6 +223,7 @@ fun localNotes(recordings: List<OutboxNote>, commands: List<PendingCommand>): Li
                 kind = NOTE_KIND_TEXT,
                 title = payload?.get("title")?.jsonPrimitive?.content,
                 preview = text.take(PREVIEW),
+                missionId = payload?.get("mission_id")?.jsonPrimitive?.content,
                 capturedAt = Instant.ofEpochMilli(row.issuedAtEpochMs).toString(),
                 ingestState = "stored",
             ),
@@ -162,6 +231,13 @@ fun localNotes(recordings: List<OutboxNote>, commands: List<PendingCommand>): Li
     }
     return voice + written
 }
+
+/** [localNotes] parses queued payloads, which is not work for the thread that draws. */
+suspend fun localNotesOffMain(
+    recordings: List<OutboxNote>,
+    commands: List<PendingCommand>,
+    context: CoroutineContext = Dispatchers.Default,
+): List<LocalNote> = withContext(context) { localNotes(recordings, commands) }
 
 private const val PREVIEW = 160
 
@@ -187,7 +263,7 @@ fun nowListed(local: List<LocalNote>, listed: List<NoteListItem>): List<LocalNot
 }
 
 suspend fun confirmListed(outbox: OutboxDao, commands: CommandDao, listed: List<NoteListItem>) {
-    for (note in nowListed(localNotes(outbox.all(), commands.all()), listed)) {
+    for (note in nowListed(localNotesOffMain(outbox.all(), commands.all()), listed)) {
         if (note.item.kind == NOTE_KIND_AUDIO) outbox.setListed(note.rowId) else commands.setListed(note.rowId)
     }
 }

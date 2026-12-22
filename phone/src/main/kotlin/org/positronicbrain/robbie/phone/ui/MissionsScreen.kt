@@ -100,6 +100,14 @@ import org.positronicbrain.robbie.core.openQuestionTotal
 import org.positronicbrain.robbie.core.orderOpenQuestions
 import org.positronicbrain.robbie.core.timelineNewestFirst
 import org.positronicbrain.robbie.core.Space
+import org.positronicbrain.robbie.core.CapturePhase
+import org.positronicbrain.robbie.core.CaptureState
+import org.positronicbrain.robbie.core.EntitySummary
+import org.positronicbrain.robbie.core.NoteDecision
+import org.positronicbrain.robbie.core.PendingCommand
+import org.positronicbrain.robbie.core.isTerminalMissionState
+import org.positronicbrain.robbie.core.missionNotes
+import org.positronicbrain.robbie.core.pendingEntities
 import org.positronicbrain.robbie.phone.R
 
 /*
@@ -612,12 +620,33 @@ fun MissionScreen(
     onDismissProposal: (OpenQuestion) -> Unit,
     onOpenReview: () -> Unit,
     onDismissMessage: () -> Unit,
+    /** Queued decisions, so what was just tapped shows before the brain answers. */
+    queued: List<PendingCommand>,
+    entities: List<EntitySummary>?,
+    undo: Undo?,
+    onUndo: (Undo) -> Unit,
+    onUndoShown: (Undo) -> Unit,
+    onOpenNote: (String) -> Unit,
+    onDecideNote: (NoteDecision, spaceId: String, evidenceId: String) -> Unit,
+    onLoadEntities: (spaceId: String) -> Unit,
+    onSetEntities: (spaceId: String, List<String>) -> Unit,
+    recording: CaptureState,
+    elapsedMs: Long,
+    onToggleRecording: (spaceId: String) -> Unit,
+    onWrite: (spaceId: String) -> Unit,
+    /** Recorded or written here for this mission and not yet at the brain. */
+    unsentHere: Int,
 ) {
     val snackbar = remember { SnackbarHostState() }
     ShowMessages(message, snackbar, onDismissMessage)
+    UndoSnackbar(undo, snackbar, onUndo, onUndoShown)
+    var editingAbout by rememberSaveable { mutableStateOf(false) }
     val scroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     var confirming by remember { mutableStateOf<MissionAction?>(null) }
     val shown = snapshot?.takeIf { it.mission.id == missionId }
+    val notes = remember(shown, queued) { shown?.let { missionNotes(it, queued) } }
+    val queuedAbout = remember(queued, missionId) { pendingEntities(queued, missionId) }
+    val mayWrite = shown != null && canWriteIn(shown.mission.spaceId)
 
     Scaffold(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
@@ -672,6 +701,44 @@ fun MissionScreen(
                     MissionActions(m.state, queuedMove != null) { action ->
                         if (action.needsReason || action.closes) confirming = action else onMove(action.toState, null)
                     }
+                }
+
+                // Absent from an older server, and then none of this is offered.
+                if (notes != null) {
+                    if (mayWrite && !isTerminalMissionState(m.state)) {
+                        item(key = "capture") {
+                            val busy = recording.phase == CapturePhase.STARTING ||
+                                recording.phase == CapturePhase.RECORDING
+                            val mine = busy && recording.missionId == m.id
+                            MissionCapture(
+                                spaceId = m.spaceId,
+                                missionTitle = m.title,
+                                recordingThis = mine,
+                                recordingElsewhere = busy && !mine,
+                                elapsedMs = elapsedMs,
+                                onToggleRecording = { onToggleRecording(m.spaceId) },
+                                onWrite = { onWrite(m.spaceId) },
+                            )
+                        }
+                    }
+                    if (unsentHere > 0) item(key = "unsent") {
+                        QuietLine(
+                            if (unsentHere == 1) "1 note for this mission is waiting to send."
+                            else "$unsentHere notes for this mission are waiting to send.",
+                        )
+                    }
+                    missionNoteSections(
+                        snapshot = shown,
+                        notes = notes,
+                        queuedEntities = queuedAbout,
+                        entities = entities,
+                        onOpenNote = onOpenNote,
+                        onDecide = { decision, note -> onDecideNote(decision, m.spaceId, note) },
+                        onEditEntities = {
+                            onLoadEntities(m.spaceId)
+                            editingAbout = true
+                        },
+                    )
                 }
 
                 val questions = orderOpenQuestions(
@@ -745,6 +812,18 @@ fun MissionScreen(
                 }
             }
         }
+    }
+
+    if (editingAbout && shown != null) {
+        EntitiesDialog(
+            entities = entities,
+            selected = (queuedAbout ?: shown.entities.map { it.id }).toSet(),
+            onDismiss = { editingAbout = false },
+            onSave = {
+                editingAbout = false
+                onSetEntities(shown.mission.spaceId, it)
+            },
+        )
     }
 
     confirming?.let { action ->

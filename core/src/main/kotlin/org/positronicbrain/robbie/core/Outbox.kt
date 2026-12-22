@@ -59,6 +59,8 @@ data class OutboxNote(
     val accountId: String? = null,
     /** The server's note list has shown it, so this row no longer has to stand in for it. */
     @ColumnInfo(defaultValue = "0") val listed: Boolean = false,
+    /** The mission it was recorded for. */
+    val missionId: String? = null,
 ) {
     companion object {
         const val STATE_PENDING = "pending"
@@ -147,7 +149,7 @@ interface OutboxDao {
         CachedNotification::class,
         CachedNoteItem::class,
     ],
-    version = 7,
+    version = 8,
     exportSchema = false,
 )
 abstract class OutboxDatabase : RoomDatabase() {
@@ -295,6 +297,18 @@ abstract class OutboxDatabase : RoomDatabase() {
                     "CREATE TABLE IF NOT EXISTS `cached_note_items` (`accountId` TEXT NOT NULL, " +
                         "`id` TEXT NOT NULL, `spaceId` TEXT NOT NULL, `capturedAtEpochMs` INTEGER NOT NULL, " +
                         "`json` TEXT NOT NULL, `detail` TEXT, PRIMARY KEY(`accountId`, `id`))",
+                )
+            }
+        }
+
+        /** Notes recorded for a mission, and read notes kept beyond the first page. */
+        val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `outbox_notes` ADD COLUMN `missionId` TEXT")
+                db.execSQL("ALTER TABLE `cached_note_items` ADD COLUMN `openedAtEpochMs` INTEGER")
+                db.execSQL(
+                    "UPDATE `cached_note_items` SET `openedAtEpochMs` = `capturedAtEpochMs` " +
+                        "WHERE `detail` IS NOT NULL",
                 )
             }
         }

@@ -6,6 +6,7 @@ import androidx.room.PrimaryKey
 import androidx.room.Query
 import androidx.room.Upsert
 import java.time.Instant
+import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
 
@@ -92,6 +93,8 @@ data class CachedNoteItem(
     val json: String,
     /** The `NoteDetail`, once it has been read. */
     val detail: String? = null,
+    /** When it was last read. A read note outlives the first page it came in. */
+    val openedAtEpochMs: Long? = null,
 )
 
 @Dao
@@ -101,6 +104,9 @@ interface CacheDao {
 
     @Query("SELECT * FROM cached_note_items WHERE accountId = :accountId ORDER BY capturedAtEpochMs DESC")
     suspend fun noteItems(accountId: String): List<CachedNoteItem>
+
+    @Query("DELETE FROM cached_note_items WHERE accountId = :accountId AND id = :id")
+    suspend fun deleteNoteItem(accountId: String, id: String)
 
     @Query("DELETE FROM cached_note_items WHERE accountId = :accountId AND spaceId = :spaceId")
     suspend fun deleteNoteItems(accountId: String, spaceId: String)
@@ -207,6 +213,7 @@ class NoteCache(
     private val readable: () -> Boolean = { true },
     /** The spaces that may be stored, or null for any. */
     private val visible: () -> Set<String>? = { null },
+    private val now: () -> Long = System::currentTimeMillis,
 ) {
     private fun storable(spaceId: String?): Boolean = visible().let { it == null || spaceId in it }
 
@@ -236,24 +243,87 @@ class NoteCache(
             runCatching { json.decodeFromString(AudioEvidence.serializer(), row.json) }.getOrNull()
         }
 
-    /** The first page of one space, replacing what was saved of it; opened texts are kept. */
-    suspend fun putNoteItems(account: String, spaceId: String, items: List<NoteListItem>) {
+    /**
+     * The first page of one space, replacing what was saved of it. Notes that were read and fall
+     * past that page are kept, [OPENED_LIMIT] of them. One that should have been in the page and
+     * is not was deleted: [complete] says the page is everything the space has. Without
+     * [authoritative] (an older server, which lists voice notes only) absence proves nothing.
+     */
+    suspend fun putNoteItems(
+        account: String,
+        spaceId: String,
+        items: List<NoteListItem>,
+        complete: Boolean = true,
+        authoritative: Boolean = true,
+    ) {
         if (!storable(spaceId)) return
-        val details = dao.noteItems(account).mapNotNull { row -> row.detail?.let { row.id to it } }.toMap()
+        val saved = dao.noteItems(account).filter { it.spaceId == spaceId }
+        val before = saved.associateBy { it.id }
+        val fresh = items.filter { it.spaceId == spaceId }.map { note ->
+            CachedNoteItem(
+                accountId = account,
+                id = note.id,
+                spaceId = spaceId,
+                capturedAtEpochMs = epochMillisOf(note.capturedAt),
+                json = json.encodeToString(NoteListItem.serializer(), note),
+                detail = before[note.id]?.detail,
+                openedAtEpochMs = before[note.id]?.openedAtEpochMs,
+            )
+        }
+        val listed = fresh.map { it.id }.toSet()
+        val oldest = fresh.minOfOrNull { it.capturedAtEpochMs }
+        val kept = saved
+            .filter { it.openedAtEpochMs != null && it.id !in listed }
+            .filter { !authoritative || (!complete && oldest != null && it.capturedAtEpochMs <= oldest) }
+            .sortedByDescending { it.openedAtEpochMs }
+            .take(OPENED_LIMIT)
         dao.deleteNoteItems(account, spaceId)
+        dao.putNoteItems(fresh + kept)
+        dao.pruneTranscripts()
+    }
+
+    /** Remember that [note] was read, so it and its text stay readable without a connection. */
+    suspend fun putOpened(account: String, note: NoteListItem) {
+        if (!storable(note.spaceId)) return
+        val row = dao.noteItems(account).firstOrNull { it.id == note.id }
         dao.putNoteItems(
-            items.filter { it.spaceId == spaceId }.map { note ->
-                CachedNoteItem(
+            listOf(
+                row?.copy(openedAtEpochMs = now()) ?: CachedNoteItem(
                     accountId = account,
                     id = note.id,
-                    spaceId = spaceId,
+                    spaceId = note.spaceId,
                     capturedAtEpochMs = epochMillisOf(note.capturedAt),
                     json = json.encodeToString(NoteListItem.serializer(), note),
-                    detail = details[note.id],
-                )
-            },
+                    openedAtEpochMs = now(),
+                ),
+            ),
         )
+    }
+
+    /** The server says this note is gone (or out of reach): nothing of it stays here. */
+    suspend fun forgetNote(account: String, id: String) {
+        dao.deleteNoteItem(account, id)
         dao.pruneTranscripts()
+    }
+
+    /**
+     * Ask about the read notes that no first page covers ([listed]), and forget the ones the
+     * server no longer has. Stops at the first answer that is neither yes nor "not found".
+     */
+    suspend fun forgetDeleted(account: String, listed: Set<String>, check: suspend (String) -> Unit) {
+        val outside = savedRows(account).filter { it.openedAtEpochMs != null && it.id !in listed }
+        for (row in outside) {
+            try {
+                check(row.id)
+            } catch (error: BrainError) {
+                if (error.status != 404) return
+                forgetNote(account, row.id)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                return
+            }
+        }
     }
 
     private suspend fun savedRows(account: String): List<CachedNoteItem> =
@@ -281,7 +351,9 @@ class NoteCache(
                 ),
             ),
         )
-        dao.putNoteItems(listOf(row.copy(detail = json.encodeToString(NoteDetail.serializer(), detail))))
+        // Text not yet scanned for secrets is shown while online and never stored.
+        val stored = json.encodeToString(NoteDetail.serializer(), detail.copy(unprocessedText = null))
+        dao.putNoteItems(listOf(row.copy(detail = stored, openedAtEpochMs = now())))
     }
 
     suspend fun noteDetails(account: String): Map<String, NoteDetail> = savedRows(account).mapNotNull { row ->
@@ -449,6 +521,9 @@ class NoteCache(
          * list asks the server for, so what is remembered is what was last shown.
          */
         const val NOTE_LIMIT = 50
+
+        /** Read notes kept per space beyond its first page. */
+        const val OPENED_LIMIT = 50
 
         /** The inbox keeps roughly a week of an ordinary person's notifications. */
         const val NOTIFICATION_LIMIT = 100

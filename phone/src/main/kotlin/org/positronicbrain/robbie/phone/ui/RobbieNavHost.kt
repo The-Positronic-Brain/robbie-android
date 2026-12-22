@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +13,9 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.navArgument
 import org.positronicbrain.robbie.core.OutboxNote
+import org.positronicbrain.robbie.core.CaptureState
+import org.positronicbrain.robbie.core.noteMissionChoices
+import org.positronicbrain.robbie.core.stillWaiting
 import org.positronicbrain.robbie.core.PendingCommand
 import org.positronicbrain.robbie.core.decidedOpenLoopId
 import org.positronicbrain.robbie.core.inSpaces
@@ -20,6 +24,20 @@ import org.positronicbrain.robbie.core.pendingMissionMoves
 import org.positronicbrain.robbie.core.pendingMissions
 import org.positronicbrain.robbie.core.refusedMissions
 import org.positronicbrain.robbie.phone.audio.NotePlayer
+
+/** The written note's snackbar: the undo offer, and short confirmations. */
+@Composable
+private fun noteSnackbar(state: NotesState, model: NotesViewModel): SnackbarHostState {
+    val snackbar = remember { SnackbarHostState() }
+    LaunchedEffect(state.message) {
+        state.message?.let {
+            snackbar.showSnackbar(it)
+            model.dismissMessage()
+        }
+    }
+    UndoSnackbar(state.undo, snackbar, model::undoNoteDecision, model::undoShown)
+    return snackbar
+}
 
 /**
  * The app's screens, and how you get back out of them.
@@ -36,6 +54,9 @@ import org.positronicbrain.robbie.phone.audio.NotePlayer
 object Routes {
     const val NOTES = "notes"
     const val ALL_NOTES = "notes/all"
+    const val SUGGESTIONS = "suggestions"
+    const val MISSION_WRITE = "write/mission/{missionId}/{spaceId}"
+    fun missionWrite(missionId: String, spaceId: String) = "write/mission/$missionId/$spaceId"
     const val NOTE = "note/{evidenceId}"
     const val INBOX = "inbox"
     const val SETTINGS = "settings"
@@ -69,6 +90,8 @@ fun RobbieNavHost(
     /** Run after unpairing, for what only the activity holds. */
     onUnpaired: () -> Unit,
     onToggleRecording: (title: String, diarize: Boolean) -> Unit,
+    onToggleMissionRecording: (missionId: String, spaceId: String) -> Unit,
+    captureState: CaptureState,
     onDescribeRecording: (title: String, diarize: Boolean) -> Unit,
     onRequestNotificationPermission: () -> Unit,
     onLoadPlayback: (String) -> Unit,
@@ -122,7 +145,27 @@ fun RobbieNavHost(
                 onDiscardStray = model::discardStray,
                 onDescribeRecording = onDescribeRecording,
                 onOpenAllNotes = { navController.navigate(Routes.ALL_NOTES) },
+                suggestionCount = stillWaiting(state.suggestions.orEmpty(), state.queuedCommands)
+                    .count { inView(it.spaceId, filter) },
+                onOpenSuggestions = { navController.navigate(Routes.SUGGESTIONS) },
                 onDismissInterrupted = model::acknowledgeInterrupted,
+            )
+        }
+
+        composable(Routes.SUGGESTIONS) {
+            SuggestionsScreen(
+                notes = stillWaiting(state.suggestions.orEmpty(), state.queuedCommands)
+                    .filter { inView(it.spaceId, filter) },
+                error = state.error,
+                message = state.message,
+                undo = state.undo,
+                onBack = { navController.popBackStack() },
+                onRefresh = model::loadSuggestions,
+                onOpenNote = { navController.navigate(Routes.note(it)) },
+                onDecide = model::decideNote,
+                onUndo = model::undoNoteDecision,
+                onUndoShown = model::undoShown,
+                onDismissMessage = model::dismissMessage,
             )
         }
 
@@ -156,6 +199,19 @@ fun RobbieNavHost(
             val detail = state.open
             val written = state.written
             // A row still on this phone is asked for by its own id until the server names it.
+            // The missions under either kind of note, once the server has been asked.
+            val noteMissions: @Composable (String, String) -> Unit = { noteId, spaceId ->
+                val view = state.noteMissions
+                if (view != null && view.evidenceId == noteId && !view.unsupported) {
+                    NoteMissionsSection(
+                        spaceId = spaceId,
+                        choices = noteMissionChoices(noteId, spaceId, view.answer, state.missions, state.queuedCommands),
+                        failed = view.failed,
+                        onOpenMission = { navController.navigate(Routes.mission(it)) },
+                        onDecide = { decision, mission -> model.decideNote(decision, spaceId, mission, noteId) },
+                    )
+                }
+            }
             if (written != null && (written.id == evidenceId || state.local.any { it.rowId == evidenceId && it.item.id == written.id })) {
                 WrittenNoteScreen(
                     note = written,
@@ -165,6 +221,8 @@ fun RobbieNavHost(
                         navController.popBackStack()
                     },
                     onOpenReview = { navController.navigate(Routes.REVIEW) },
+                    snackbar = noteSnackbar(state, model),
+                    missions = { noteMissions(written.id, written.spaceId) },
                 )
             } else if (detail != null && detail.id == evidenceId) {
                 TranscriptScreen(
@@ -185,6 +243,10 @@ fun RobbieNavHost(
                     onSave = { edits -> model.saveTranscript(evidenceId, edits) },
                     onCite = model::cite,
                     onDismissMessage = model::dismissMessage,
+                    undo = state.undo,
+                    onUndo = model::undoNoteDecision,
+                    onUndoShown = model::undoShown,
+                    noteMissions = { noteMissions(detail.id, detail.spaceId) },
                 )
             } else {
                 // Fetching, or nothing cached and no signal. Either way the screen says which
@@ -216,6 +278,34 @@ fun RobbieNavHost(
                 },
                 onMarkAllRead = { model.markRead(null) },
                 onRefresh = model::loadInbox,
+            )
+        }
+
+        composable(
+            Routes.MISSION_WRITE,
+            arguments = listOf(
+                navArgument("missionId") { type = NavType.StringType },
+                navArgument("spaceId") { type = NavType.StringType },
+            ),
+        ) { entry ->
+            val missionId = entry.arguments?.getString("missionId").orEmpty()
+            val spaceId = entry.arguments?.getString("spaceId").orEmpty()
+            WriteScreen(
+                onBack = { navController.popBackStack() },
+                destination = state.destination,
+                onChooseDestination = model::chooseDestination,
+                mission = spaceId to (
+                    state.mission?.mission?.takeIf { it.id == missionId }?.title
+                        ?: state.missions.firstOrNull { it.id == missionId }?.title
+                    ),
+                onSave = { title, text, done ->
+                    model.writeNote(title, text, missionId to spaceId) { error ->
+                        done(error)
+                        if (error == null && navController.currentBackStackEntry?.id == entry.id) {
+                            navController.popBackStack()
+                        }
+                    }
+                },
             )
         }
 
@@ -362,6 +452,20 @@ fun RobbieNavHost(
                 onDismissProposal = model::dismissProposedAnswer,
                 onOpenReview = { navController.navigate(Routes.REVIEW) },
                 onDismissMessage = model::dismissMessage,
+                queued = state.queuedCommands,
+                entities = state.entities,
+                undo = state.undo,
+                onUndo = model::undoNoteDecision,
+                onUndoShown = model::undoShown,
+                onOpenNote = { navController.navigate(Routes.note(it)) },
+                onDecideNote = { decision, spaceId, note -> model.decideNote(decision, spaceId, missionId, note) },
+                onLoadEntities = model::loadEntities,
+                onSetEntities = { spaceId, ids -> model.setMissionEntities(spaceId, missionId, ids) },
+                recording = captureState,
+                elapsedMs = elapsedMs,
+                onToggleRecording = { spaceId -> onToggleMissionRecording(missionId, spaceId) },
+                onWrite = { spaceId -> navController.navigate(Routes.missionWrite(missionId, spaceId)) },
+                unsentHere = state.local.count { !it.sent && it.item.missionId == missionId },
             )
         }
 

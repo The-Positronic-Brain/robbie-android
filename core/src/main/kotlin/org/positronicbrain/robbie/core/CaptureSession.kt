@@ -16,6 +16,8 @@ data class CaptureState(
     val phase: CapturePhase = CapturePhase.IDLE,
     val spaceId: String? = null,
     val startedAt: Long = 0,
+    /** The mission this take is for, when it was started from one. */
+    val missionId: String? = null,
 )
 
 /**
@@ -87,7 +89,7 @@ class CaptureSession(
         if (take != null) return false
         take = Take(file, to, mediaType, startedAtEpochMs)
         recordings.open(file)
-        _state.value = CaptureState(CapturePhase.STARTING, to.spaceId)
+        _state.value = CaptureState(CapturePhase.STARTING, to.spaceId, missionId = to.missionId)
         return true
     }
 
@@ -101,7 +103,7 @@ class CaptureSession(
                 withContext(io) { recordings.begin(next.file, next.to, next.mediaType, next.startedAtEpochMs) }
             }.isSuccess
             if (owned && !next.stopping && microphone.start(next.file)) {
-                _state.value = CaptureState(CapturePhase.RECORDING, next.to.spaceId, elapsed())
+                _state.value = CaptureState(CapturePhase.RECORDING, next.to.spaceId, elapsed(), next.to.missionId)
             } else {
                 withContext(io) { recordings.abandon(next.file) }
                 done(next)

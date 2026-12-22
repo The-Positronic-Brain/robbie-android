@@ -805,4 +805,6 @@ data class NoteDetail(
     @SerialName("ingest_state") val ingestState: String = "available",
     val claims: NoteClaimCounts = NoteClaimCounts(),
     val segments: List<NoteSegment> = emptyList(),
+    /** The text of a note not yet processed. Not scanned for secrets: for reading only. */
+    @SerialName("unprocessed_text") val unprocessedText: String? = null,
 )

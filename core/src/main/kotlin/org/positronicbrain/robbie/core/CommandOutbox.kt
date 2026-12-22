@@ -291,7 +291,7 @@ fun PendingCommand.decidedClaimId(): String? {
  * Declared as Markdown (core issue #2): a typed note may use it, and plain prose segments the
  * same either way. Queued like every other write, so a note written underground is kept.
  */
-fun textCaptureCommand(spaceId: String, text: String, title: String?): PendingCommand =
+fun textCaptureCommand(spaceId: String, text: String, title: String?, missionId: String? = null): PendingCommand =
     PendingCommand.of(
         spaceId = spaceId,
         commandType = "capture.create",
@@ -300,5 +300,6 @@ fun textCaptureCommand(spaceId: String, text: String, title: String?): PendingCo
             put("text", text.trim())
             put("media_type", "text/markdown")
             title?.trim()?.takeIf { it.isNotEmpty() }?.let { put("title", it) }
+            missionId?.let { put("mission_id", it) }
         },
     )

@@ -244,6 +244,65 @@ class NotesTest {
         assertTrue("a late answer cannot bring a lost space back", dao.items.isEmpty())
     }
 
+    private fun detail(id: String, day: Int, text: String = "words") = NoteDetail(
+        id = id, spaceId = "porto", capturedAt = "2026-09-%02dT10:00:00Z".format(day),
+        segments = listOf(NoteSegment("s", content = text)),
+    )
+
+    @Test
+    fun `a read note survives the first page moving past it, until it is deleted`() = runTest {
+        var clock = 0L
+        val dao = Saved(noCache())
+        val cache = NoteCache(dao, now = { ++clock })
+        cache.putNoteItems("ines", "porto", listOf(note("old", 3), note("mid", 4)))
+        cache.putNoteDetail("ines", detail("old", 3))
+        cache.putOpened("ines", note("mid", 4))
+
+        cache.putNoteItems("ines", "porto", listOf(note("new", 9), note("newer", 8)), complete = false)
+        assertEquals(setOf("new", "newer", "old", "mid"), cache.noteItems("ines").map { it.id }.toSet())
+        assertEquals("words", cache.noteDetails("ines").getValue("old").segments.single().content)
+
+        // Inside the page's span and not in it: deleted.
+        cache.putNoteItems("ines", "porto", listOf(note("new", 9), note("first", 2)), complete = false)
+        assertEquals(setOf("new", "first"), cache.noteItems("ines").map { it.id }.toSet())
+
+        cache.putNoteDetail("ines", detail("gone", 1))
+        cache.putNoteItems("ines", "porto", listOf(note("new", 9)))
+        assertEquals("a complete page is all there is", listOf("new"), cache.noteItems("ines").map { it.id })
+    }
+
+    @Test
+    fun `read notes beyond the page are bounded, and forgotten once the server says so`() = runTest {
+        var clock = 0L
+        val dao = Saved(noCache())
+        val cache = NoteCache(dao, now = { ++clock })
+        repeat(NoteCache.OPENED_LIMIT + 5) { cache.putNoteDetail("ines", detail("n$it", 1)) }
+        cache.putNoteItems("ines", "porto", listOf(note("new", 9)), complete = false)
+        assertEquals(NoteCache.OPENED_LIMIT + 1, dao.items.size)
+        assertTrue("the least recently read goes first", dao.items.none { it.id == "n0" })
+
+        cache.forgetDeleted("ines", setOf("new")) {
+            if (it == "n10") throw BrainError(ProblemDetails(title = "gone", status = 404))
+        }
+        assertTrue(dao.items.none { it.id == "n10" })
+        assertEquals(NoteCache.OPENED_LIMIT, dao.items.size)
+        cache.forgetDeleted("ines", setOf("new")) { throw java.io.IOException("offline") }
+        assertEquals(NoteCache.OPENED_LIMIT, dao.items.size)
+    }
+
+    @Test
+    fun `text not yet processed is read from the answer and never stored`() = runTest {
+        val answer = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }.decodeFromString(
+            NoteDetail.serializer(),
+            """{"id":"a","space_id":"porto","kind":"text","captured_at":"2026-09-01T10:00:00Z",
+                "segments":[],"unprocessed_text":"a key: hunter2"}""",
+        )
+        assertEquals("a key: hunter2", answer.unprocessedText)
+        val dao = Saved(noCache())
+        NoteCache(dao).putNoteDetail("ines", answer)
+        assertTrue(dao.items.none { "hunter2" in it.json || "hunter2" in it.detail.orEmpty() })
+    }
+
     private fun noCache(): CacheDao = java.lang.reflect.Proxy.newProxyInstance(
         javaClass.classLoader, arrayOf(CacheDao::class.java),
     ) { _, method, _ -> error(method.name) } as CacheDao
@@ -255,6 +314,9 @@ class NotesTest {
             this.items += items
         }
         override suspend fun noteItems(accountId: String) = items.filter { it.accountId == accountId }
+        override suspend fun deleteNoteItem(accountId: String, id: String) {
+            items.removeAll { it.accountId == accountId && it.id == id }
+        }
         override suspend fun deleteNoteItems(accountId: String, spaceId: String) {
             items.removeAll { it.accountId == accountId && it.spaceId == spaceId }
         }

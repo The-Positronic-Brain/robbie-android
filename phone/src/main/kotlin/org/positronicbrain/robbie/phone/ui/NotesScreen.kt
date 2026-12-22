@@ -172,6 +172,8 @@ fun NotesScreen(
     onDescribeRecording: (title: String, diarize: Boolean) -> Unit,
     onOpenAllNotes: () -> Unit,
     onDismissInterrupted: () -> Unit,
+    suggestionCount: Int = 0,
+    onOpenSuggestions: () -> Unit = {},
 ) {
     var title by rememberSaveable { mutableStateOf("") }
     var diarize by rememberSaveable { mutableStateOf(false) }
@@ -321,6 +323,10 @@ fun NotesScreen(
                         },
                         onOpenReview = onOpenReview,
                     )
+                }
+
+                if (suggestionCount > 0) {
+                    item(key = "suggestions") { SuggestionsRow(suggestionCount, onOpenSuggestions) }
                 }
 
                 item(key = "shortcuts") {
@@ -1118,6 +1124,7 @@ private fun StrayRow(stray: Stray, onClaim: () -> Unit, onDiscard: () -> Unit) {
 private fun strayKind(commandType: String?): String = when (commandType) {
     null -> "A recording"
     "capture.create" -> "A written note"
+    "mission.link_note", "mission.unlink_note", "mission.dismiss_note" -> "A note's mission"
     "transcript.correct" -> "A transcript correction"
     "claim.propose", "claim.accept", "claim.retract" -> "A decision about a claim"
     "mission.create", "mission.transition" -> "A mission change"
@@ -1222,6 +1229,10 @@ private fun describeCommand(commandType: String): String = when (commandType) {
     "claim.accept" -> "A claim you accepted"
     "claim.retract" -> "A claim you withdrew"
     "capture.create" -> "A note you wrote"
+    "mission.link_note" -> "A note you added to a mission"
+    "mission.unlink_note" -> "A note you removed from a mission"
+    "mission.dismiss_note" -> "A suggestion you turned down"
+    "mission.set_entities" -> "What a mission is about"
     "mission.create" -> "A mission you created"
     "mission.transition" -> "A mission you moved"
     "open_loop.answer" -> "An answer you gave"

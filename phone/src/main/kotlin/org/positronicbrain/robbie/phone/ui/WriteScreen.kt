@@ -47,6 +47,8 @@ fun WriteScreen(
      * phone, or the reason it is not.
      */
     onSave: (title: String, text: String, done: (error: String?) -> Unit) -> Unit,
+    /** Written from a mission: its space and title. The space is then not a choice. */
+    mission: Pair<String, String?>? = null,
 ) {
     var title by rememberSaveable { mutableStateOf(initialTitle) }
     var text by rememberSaveable { mutableStateOf(initialText) }
@@ -91,7 +93,11 @@ fun WriteScreen(
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            DestinationChip(destination, onChooseDestination)
+            if (mission == null) {
+                DestinationChip(destination, onChooseDestination)
+            } else {
+                MissionDestination(mission.first, mission.second)
+            }
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it },

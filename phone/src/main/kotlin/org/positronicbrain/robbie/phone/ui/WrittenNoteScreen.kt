@@ -16,6 +16,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,9 +31,18 @@ import org.positronicbrain.robbie.core.NoteDetail
 
 /** A written note, read as it was written, with what the brain holds that rests on it. */
 @Composable
-fun WrittenNoteScreen(note: NoteDetail, claims: List<GraphNode>, onBack: () -> Unit, onOpenReview: () -> Unit) {
+fun WrittenNoteScreen(
+    note: NoteDetail,
+    claims: List<GraphNode>,
+    onBack: () -> Unit,
+    onOpenReview: () -> Unit,
+    snackbar: SnackbarHostState,
+    /** The note's missions; nothing where they cannot be offered. */
+    missions: @Composable () -> Unit,
+) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbar) },
         topBar = { RobbieTopBar("Note", onBack) },
     ) { padding ->
         SelectionContainer(Modifier.padding(padding)) {
@@ -71,6 +82,20 @@ fun WrittenNoteScreen(note: NoteDetail, claims: List<GraphNode>, onBack: () -> U
                         }
                     }
                 }
+                // Not segmented yet: the text as written, which has not been checked for secrets.
+                if (note.segments.isEmpty()) {
+                    note.unprocessedText?.let { text ->
+                        item(key = "unprocessed") { Text(text, style = MaterialTheme.typography.bodyLarge) }
+                    }
+                    item(key = "processing") {
+                        Text(
+                            "This note is still being processed.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                item(key = "missions") { missions() }
                 if (claims.isNotEmpty()) {
                     item(key = "claims-title") {
                         Text(

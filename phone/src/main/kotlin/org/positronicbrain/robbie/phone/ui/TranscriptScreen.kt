@@ -7,6 +7,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +90,11 @@ fun TranscriptScreen(
     onSave: (Map<String, TranscriptEdit>) -> Unit,
     onCite: (TranscriptSegment, String, String?, String) -> Unit,
     onDismissMessage: () -> Unit,
+    undo: Undo?,
+    onUndo: (Undo) -> Unit,
+    onUndoShown: (Undo) -> Unit,
+    /** The note's missions; nothing where they cannot be offered. */
+    noteMissions: @Composable () -> Unit,
 ) {
     var editing by remember(detail.id) { mutableStateOf(false) }
     var citing by remember(detail.id) { mutableStateOf<TranscriptSegment?>(null) }
@@ -110,6 +117,8 @@ fun TranscriptScreen(
             onDismissMessage()
         }
     }
+
+    UndoSnackbar(undo, snackbar, onUndo, onUndoShown)
 
     // The same rule the request will use, so what the button says and what gets sent cannot
     // disagree.
@@ -146,7 +155,8 @@ fun TranscriptScreen(
     LaunchedEffect(currentLineId, editing, playback.playing) {
         if (!editing && playback.playing && currentLineId != null) {
             val index = detail.transcript.indexOfFirst { it.id == currentLineId }
-            if (index >= 0) listState.animateScrollToItem(index)
+            // The first item is the note's missions.
+            if (index >= 0) listState.animateScrollToItem(index + 1)
         }
     }
 
@@ -192,7 +202,10 @@ fun TranscriptScreen(
             )
         },
     ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
+        Column(
+            Modifier.padding(padding).fillMaxSize()
+                .then(if (detail.transcript.isEmpty()) Modifier.verticalScroll(rememberScrollState()) else Modifier),
+        ) {
             // The player sits above everything, including in edit mode: hearing the audio is
             // most useful precisely while fixing a line.
             PlayerBar(playback = playback, onToggle = onTogglePlay, onSeek = onSeek)
@@ -217,6 +230,7 @@ fun TranscriptScreen(
                                 "saved and can be played now."
                     },
                 )
+                Column(Modifier.padding(horizontal = 16.dp)) { noteMissions() }
                 return@Column
             }
 
@@ -259,6 +273,7 @@ fun TranscriptScreen(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 contentPadding = PaddingValues(vertical = 12.dp),
             ) {
+                item(key = "note-missions") { if (!editing) noteMissions() }
                 items(detail.transcript, key = { it.id }) { line ->
                     if (editing) {
                         EditableLine(

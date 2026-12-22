@@ -65,7 +65,7 @@ fun BeliefGraph.inSpaces(keep: (String) -> Boolean): BeliefGraph {
  * person says where. [accountId] is `device:<id>` while the pairing has not yet been told who it
  * belongs to.
  */
-data class CaptureTarget(val accountId: String?, val spaceId: String)
+data class CaptureTarget(val accountId: String?, val spaceId: String, val missionId: String? = null)
 
 private const val DEVICE_OWNER = "device:"
 
@@ -259,6 +259,14 @@ class AccountStore(
         val account = book.current ?: return deviceId?.let { CaptureTarget(deviceOwner(it), "") }
         if (book.spaces.writable().isEmpty()) return null
         return CaptureTarget(account, book.destination?.id.orEmpty())
+    }
+
+    /** For a capture made from a mission: its own space, or nowhere. Never the picker's. */
+    fun missionTarget(missionId: String, spaceId: String): CaptureTarget? {
+        val book = _book.value
+        val account = book.current ?: return null
+        if (book.spaces.writable().none { it.id == spaceId }) return null
+        return CaptureTarget(account, spaceId, missionId)
     }
 
     /**

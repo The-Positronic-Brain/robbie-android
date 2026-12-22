@@ -220,6 +220,22 @@ class MainActivity : ComponentActivity() {
                                 }
                             }
                         },
+                        captureState = recorder,
+                        onToggleMissionRecording = { missionId, spaceId ->
+                            if (recording) {
+                                // Stop only: a title typed on the home screen is kept.
+                                app.capture.stop()
+                            } else {
+                                RecordingService.toggle(this@MainActivity, "", false) {
+                                    if (ensurePermissions()) {
+                                        model.missionRecordingTarget(missionId, spaceId)
+                                            ?.let { model.newRecordingFile() to it }
+                                    } else {
+                                        null
+                                    }
+                                }
+                            }
+                        },
                         onDescribeRecording = { title, diarize ->
                             app.capture.describe(title, diarize)
                         },

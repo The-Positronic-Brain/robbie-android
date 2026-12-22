@@ -19,6 +19,7 @@ data class RecordingNote(
     val diarize: Boolean = false,
     /** The recorder was told to close the file; it may or may not have finished. */
     val stopping: Boolean = false,
+    val missionId: String? = null,
 )
 
 /**
@@ -74,7 +75,7 @@ class FinishedRecordings(
     fun begin(file: File, to: CaptureTarget, mediaType: String, startedAtEpochMs: Long) {
         open(file)
         file.parentFile?.mkdirs()
-        write(file, RecordingNote(to.accountId, to.spaceId, mediaType, startedAtEpochMs))
+        write(file, RecordingNote(to.accountId, to.spaceId, mediaType, startedAtEpochMs, missionId = to.missionId))
     }
 
     /** Written before the recorder is told to stop, so that dying inside the stop loses nothing. */
@@ -121,6 +122,7 @@ class FinishedRecordings(
                 title = note.title,
                 diarize = note.diarize,
                 recordedAtEpochMs = note.startedAtEpochMs,
+                missionId = note.missionId,
                 state = if (refused) OutboxNote.STATE_REFUSED else OutboxNote.STATE_PENDING,
                 lastError = if (refused) "Not sent: you can no longer write to that space." else null,
             ),

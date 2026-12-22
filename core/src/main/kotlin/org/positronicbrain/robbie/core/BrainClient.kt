@@ -51,7 +51,7 @@ class BrainClient(
     /** Supplies a bearer token; `force` means "the last one was refused, mint another". */
     private val accessToken: suspend (force: Boolean) -> String?,
     private val http: OkHttpClient = defaultHttp(),
-) : UploadApi, CommandApi, NotesApi {
+) : UploadApi, CommandApi, NotesApi, MissionSuggestionsApi {
     private val base: HttpUrl = requireNotNull(baseUrl.trimEnd('/').toHttpUrlOrNull()) {
         "That is not a valid server address."
     }
@@ -181,6 +181,46 @@ class BrainClient(
             Request.Builder().url(url("v1", "notes", noteId)).headers(h).get().build()
         },
         NoteDetail.serializer(),
+    )
+
+    /** A note's missions, linked and suggested. A 404 also means a server that predates it. */
+    suspend fun noteMissions(noteId: String): NoteMissions = decode(
+        send { h ->
+            Request.Builder().url(url("v1", "evidence", noteId, "missions")).headers(h).get().build()
+        },
+        NoteMissions.serializer(),
+    )
+
+    override suspend fun missionSuggestions(spaceIds: List<String>, cursor: String?): MissionSuggestionList = decode(
+        send { h ->
+            Request.Builder()
+                .url(
+                    url(
+                        "v1", "mission-suggestions",
+                        query = buildMap {
+                            put("space_ids", spaceIds.joinToString(","))
+                            cursor?.let { put("cursor", it) }
+                            put("limit", "50")
+                        },
+                    ),
+                )
+                .headers(h)
+                .get()
+                .build()
+        },
+        MissionSuggestionList.serializer(),
+    )
+
+    /** The people, projects and places of these spaces, busiest first. */
+    suspend fun entities(spaceIds: List<String>): EntityList = decode(
+        send { h ->
+            Request.Builder()
+                .url(url("v1", "entities", query = mapOf("space_ids" to spaceIds.joinToString(","), "limit" to "500")))
+                .headers(h)
+                .get()
+                .build()
+        },
+        EntityList.serializer(),
     )
 
     override suspend fun listVoiceNotes(spaceIds: List<String>): AudioEvidenceList = decode(
