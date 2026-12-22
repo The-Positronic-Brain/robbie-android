@@ -2,11 +2,13 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -85,11 +87,12 @@ fun WriteScreen(
             )
         },
     ) { padding ->
+        val cramped = isCramped()
         Column(
             modifier = Modifier
                 .padding(padding)
-                .imePadding()
                 .fillMaxSize()
+                .then(if (cramped) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -109,7 +112,8 @@ fun WriteScreen(
                 value = text,
                 onValueChange = { text = it },
                 label = { Text("What do you want to remember?") },
-                modifier = Modifier.fillMaxWidth().weight(1f),
+                modifier = Modifier.fillMaxWidth()
+                    .then(if (cramped) Modifier.fitAboveKeyboard().heightIn(min = 120.dp) else Modifier.weight(1f)),
             )
             if (tooLong) {
                 Text(

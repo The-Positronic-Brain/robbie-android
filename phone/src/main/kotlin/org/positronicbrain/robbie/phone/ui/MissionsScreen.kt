@@ -5,6 +5,8 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.offersDestinationChoice
+import org.positronicbrain.robbie.core.missionOrganization
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
@@ -21,7 +23,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -490,10 +491,14 @@ private fun MissionsLoading() {
 fun NewMissionScreen(
     error: String?,
     onBack: () -> Unit,
-    onCreate: (title: String, objective: String, doneWhen: String, start: Boolean) -> Unit,
-    destination: Space?,
-    onChooseDestination: (String) -> Unit,
+    onCreate: (title: String, objective: String, doneWhen: String, start: Boolean, organization: Space?) -> Unit,
+    /** The organization the lists are narrowed to, if any, and where recordings go. */
+    filter: String?,
+    recording: String?,
 ) {
+    var chosen by rememberSaveable { mutableStateOf<String?>(null) }
+    val spaces = LocalSpaces.current
+    val organization = missionOrganization(spaces, chosen, filter, recording)
     var title by rememberSaveable { mutableStateOf("") }
     var objective by rememberSaveable { mutableStateOf("") }
     var doneWhen by rememberSaveable { mutableStateOf("") }
@@ -501,32 +506,34 @@ fun NewMissionScreen(
     var tried by rememberSaveable { mutableStateOf(false) }
     val problem = missionDraftProblem(title, objective)
     val (buttonColor, onButton) = missionActionColors()
+    val cramped = isCramped()
+    val create: @Composable () -> Unit = {
+        Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.navigationBarsPadding()) {
+            Column(Modifier.padding(16.dp)) {
+                if (tried && problem != null) {
+                    Text(problem, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    Spacer(Modifier.height(8.dp))
+                }
+                Button(
+                    onClick = {
+                        tried = true
+                        if (problem == null) onCreate(title, objective, doneWhen, start, organization)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = buttonColor, contentColor = onButton),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                ) {
+                    Icon(painterResource(R.drawable.ic_lucide_flag), contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(if (start) "Create and start" else "Save as draft", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = { RobbieTopBar("New mission", onBack) },
-        bottomBar = {
-            Surface(color = MaterialTheme.colorScheme.background, modifier = Modifier.navigationBarsPadding().imePadding()) {
-                Column(Modifier.padding(16.dp)) {
-                    if (tried && problem != null) {
-                        Text(problem, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                        Spacer(Modifier.height(8.dp))
-                    }
-                    Button(
-                        onClick = {
-                            tried = true
-                            if (problem == null) onCreate(title, objective, doneWhen, start)
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = buttonColor, contentColor = onButton),
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
-                    ) {
-                        Icon(painterResource(R.drawable.ic_lucide_flag), contentDescription = null, modifier = Modifier.size(20.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (start) "Create and start" else "Save as draft", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        },
+        bottomBar = { if (!cramped) create() },
     ) { padding ->
         Column(
             Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp),
@@ -544,7 +551,12 @@ fun NewMissionScreen(
                 )
             }
             error?.let { ErrorBanner(it) }
-            DestinationChip(destination, onChooseDestination)
+            if (offersDestinationChoice(spaces)) {
+                Column {
+                    Text("Organization", style = MaterialTheme.typography.titleSmall)
+                    DestinationChip(organization, onChoose = { chosen = it })
+                }
+            }
             OutlinedTextField(
                 value = title,
                 onValueChange = { title = it.take(300) },
@@ -563,7 +575,7 @@ fun NewMissionScreen(
                 minLines = 3,
                 isError = tried && objective.isBlank(),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().fitAboveKeyboard(),
             )
             OutlinedTextField(
                 value = doneWhen,
@@ -573,7 +585,7 @@ fun NewMissionScreen(
                 supportingText = { Text("What finished looks like, so it can be checked later.") },
                 minLines = 2,
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().fitAboveKeyboard(),
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -592,6 +604,7 @@ fun NewMissionScreen(
                 }
                 Switch(checked = start, onCheckedChange = null)
             }
+            if (cramped) create()
             Spacer(Modifier.height(24.dp))
         }
     }
@@ -955,7 +968,7 @@ private fun MoveDialog(action: MissionAction, onDismiss: () -> Unit, onConfirm: 
                     label = { Text(if (action.needsReason) "Reason" else "Reason (optional)") },
                     minLines = 2,
                     keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fitAboveKeyboard(),
                 )
             }
         },
@@ -1296,7 +1309,7 @@ fun QuestionCard(
                         minLines = 1,
                         maxLines = 5,
                         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).fitAboveKeyboard(),
                     )
                     IconButton(
                         onClick = {

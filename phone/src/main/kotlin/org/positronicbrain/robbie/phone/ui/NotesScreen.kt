@@ -17,6 +17,8 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,7 +36,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -1343,7 +1344,7 @@ private fun CaptureDock(
         Column(
             Modifier
                 .navigationBarsPadding()
-                .imePadding()
+                .then(if (isCramped()) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .animateContentSize(animationSpec = tween(if (motion) 280 else 0))
                 .padding(horizontal = 20.dp)
                 .padding(top = 14.dp, bottom = 10.dp),

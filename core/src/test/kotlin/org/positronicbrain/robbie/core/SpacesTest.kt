@@ -721,4 +721,32 @@ class SpacesTest {
         override suspend fun deleteNoteItemsOutside(keep: List<String>) { items.removeAll { it.spaceId !in keep } }
         override suspend fun clearNoteItems() = items.clear()
     }
+
+    @Test
+    fun `a new mission starts in the organization the lists are narrowed to`() {
+        val spaces = listOf(inesOwn, porto, meridian, team)
+        fun starts(chosen: String?, filter: String?, recording: String?) =
+            missionOrganization(spaces, chosen, filter, recording)?.id
+
+        assertEquals("porto", starts(chosen = null, filter = "porto", recording = inesOwn.id))
+        assertEquals("all organizations", inesOwn.id, starts(chosen = null, filter = null, recording = inesOwn.id))
+        assertEquals("cannot write there", "halcyon", starts(chosen = null, filter = "meridian", recording = "halcyon"))
+        assertEquals("the form wins", "halcyon", starts(chosen = "halcyon", filter = "porto", recording = inesOwn.id))
+        assertEquals("a choice no longer writable", "porto", starts(chosen = "meridian", filter = "porto", recording = null))
+        assertNull(missionOrganization(listOf(porto, team), null, null, null))
+    }
+
+    @Test
+    fun `the form's organization is the target and leaves the recording destination alone`() {
+        val accounts = store()
+        accounts.signIn("ines", listOf(inesOwn, porto, meridian))
+
+        assertEquals(CaptureTarget("ines", "porto"), accounts.organizationTarget("porto", "device"))
+        assertEquals(inesOwn.id, accounts.captureTarget("device")?.spaceId)
+        assertNull("read only", accounts.organizationTarget("meridian", "device"))
+        assertNull("another account's", accounts.organizationTarget(luciaOwn.id, "device"))
+        assertEquals(CaptureTarget("ines", ""), accounts.organizationTarget(null, "device"))
+        accounts.signOut()
+        assertNull(accounts.organizationTarget("porto", null))
+    }
 }

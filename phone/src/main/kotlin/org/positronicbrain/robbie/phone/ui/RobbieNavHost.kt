@@ -449,12 +449,12 @@ fun RobbieNavHost(
 
         composable(Routes.NEW_MISSION) { entry ->
             NewMissionScreen(
-                destination = state.destination,
-                onChooseDestination = model::chooseDestination,
+                filter = filter,
+                recording = state.destination?.id,
                 error = state.error,
                 onBack = { navController.popBackStack() },
-                onCreate = { title, objective, doneWhen, start ->
-                    model.createMission(title, objective, doneWhen, start) {
+                onCreate = { title, objective, doneWhen, start, organization ->
+                    model.createMission(title, objective, doneWhen, start, organization) {
                         // The mission is queued, with no id yet: back to the list, where it
                         // shows as waiting to send. Only if the form is still showing.
                         if (navController.currentBackStackEntry?.id == entry.id) {

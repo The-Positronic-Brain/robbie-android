@@ -1,5 +1,6 @@
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.label
 import org.positronicbrain.robbie.core.Asked
 import org.positronicbrain.robbie.core.askedWithout
 import org.positronicbrain.robbie.core.claimAnswers
@@ -1977,9 +1978,15 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
         objective: String,
         definitionOfDone: String,
         start: Boolean,
+        /** What the form shows. It is not the recording destination and does not change it. */
+        organization: Space?,
         onQueued: () -> Unit,
     ) {
-        val to = captureTarget() ?: return
+        val to = app.accounts.organizationTarget(organization?.id, app.credentials.load()?.deviceId)
+        if (to == null) {
+            _state.value = _state.value.copy(error = NOWHERE_TO_WRITE)
+            return
+        }
         val command = missionCreateCommand(to.spaceId, title, objective, definitionOfDone, start)
             .copy(accountId = to.accountId)
         _state.value = _state.value.copy(error = null)
@@ -1989,7 +1996,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             onQueued()
             sendQueued(
                 command,
-                sent = "Mission created.",
+                sent = organization?.let { "Mission created in ${it.label}." } ?: "Mission created.",
                 reload = { keepError -> loadMissions(keepError) },
                 alreadyQueued = true,
             )

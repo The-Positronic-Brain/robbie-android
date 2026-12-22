@@ -72,6 +72,16 @@ fun destinationFor(spaces: List<Space>, chosen: String?): Space? =
     spaces.writable().firstOrNull { it.id == chosen } ?: defaultDestination(spaces)
 
 /**
+ * The organization a new mission goes to: the one [chosen] on its form; else the one the lists
+ * are narrowed to ([filter]); else, or where that one cannot be written, the [recording]
+ * destination. A mission is typed in front of the person with its organization shown, so the
+ * filter may pick it. A recording never follows the filter: a forgotten one must not share it.
+ */
+fun missionOrganization(spaces: List<Space>, chosen: String?, filter: String?, recording: String?): Space? =
+    spaces.writable().let { open -> open.firstOrNull { it.id == chosen } ?: open.firstOrNull { it.id == filter } }
+        ?: destinationFor(spaces, recording)
+
+/**
  * The destination is named whenever there is something to pick between, and whenever the only
  * place a capture can go is one other people read.
  */
@@ -299,6 +309,19 @@ class AccountStore(
         val account = book.current ?: return deviceId?.let { CaptureTarget(deviceOwner(it), "") }
         if (book.spaces.writable().isEmpty()) return null
         return CaptureTarget(account, book.destination?.id.orEmpty())
+    }
+
+    /**
+     * The target of something whose form names its organization, which is not the recording
+     * destination. Null when this account cannot write there. With none named, the person
+     * chooses before it is sent.
+     */
+    fun organizationTarget(spaceId: String?, deviceId: String?): CaptureTarget? {
+        if (spaceId == null) return captureTarget(deviceId)?.copy(spaceId = "")
+        val book = _book.value
+        val account = book.current ?: return null
+        if (book.spaces.writable().none { it.id == spaceId }) return null
+        return CaptureTarget(account, spaceId)
     }
 
     /** For a capture made from a mission: its own space, or nowhere. Never the picker's. */

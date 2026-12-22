@@ -49,6 +49,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -98,17 +101,14 @@ fun TranscriptScreen(
     /** Null where the note cannot be deleted. */
     onDelete: (() -> Unit)? = null,
 ) {
-    var editing by remember(detail.id) { mutableStateOf(false) }
+    var editing by rememberSaveable(detail.id) { mutableStateOf(false) }
     var citing by remember(detail.id) { mutableStateOf<TranscriptSegment?>(null) }
     var selected by remember(detail.id) { mutableStateOf<String?>(null) }
     var confirmDiscard by remember(detail.id) { mutableStateOf(false) }
 
-    val drafts = remember(detail.id, detail.transcript) {
-        mutableStateMapOf<String, TranscriptEdit>().apply {
-            detail.transcript.forEach { line ->
-                put(line.id, TranscriptEdit(line.content, line.speaker ?: ""))
-            }
-        }
+    // Saved, because turning the phone or changing the text size rebuilds the screen.
+    val drafts = rememberSaveable(detail.id, detail.transcript, saver = draftsSaver(detail.transcript)) {
+        draftsOf(detail.transcript)
     }
     val snackbar = remember { SnackbarHostState() }
     val listState = rememberLazyListState()
@@ -209,8 +209,13 @@ fun TranscriptScreen(
                 .then(if (detail.transcript.isEmpty()) Modifier.verticalScroll(rememberScrollState()) else Modifier),
         ) {
             // The player sits above everything, including in edit mode: hearing the audio is
-            // most useful precisely while fixing a line.
-            PlayerBar(playback = playback, onToggle = onTogglePlay, onSeek = onSeek)
+            // most useful precisely while fixing a line. Where that would leave no room for
+            // the line itself, it scrolls with the lines instead.
+            val playerScrolls = editing && isCramped()
+            val player: @Composable () -> Unit = {
+                PlayerBar(playback = playback, onToggle = onTogglePlay, onSeek = onSeek)
+            }
+            if (!playerScrolls) player()
 
             if (detail.transcript.isEmpty()) {
                 val failed = detail.ingestState == "failed"
@@ -249,36 +254,18 @@ fun TranscriptScreen(
                 )
             }
 
-            if (editing) {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                        Text(
-                            // Said plainly, because the assumption it corrects — that editing
-                            // changes the recording — is the one that stops people fixing
-                            // anything.
-                            "The recording does not change. What the model heard is kept, and " +
-                                "you can put it back.",
-                            style = MaterialTheme.typography.bodySmall,
-                        )
-                        if (blanked.isNotEmpty()) {
-                            Text(
-                                "A line cannot be emptied — correct the words instead.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.error,
-                            )
-                        }
-                    }
-                }
-                HorizontalDivider()
-            }
-
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
                 contentPadding = PaddingValues(vertical = 12.dp),
             ) {
-                item(key = "note-missions") { if (!editing) noteMissions() }
+                if (playerScrolls) item(key = "player") { player() }
+                if (editing) {
+                    item(key = "editing-help") { EditingHelp(blank = blanked.isNotEmpty()) }
+                } else {
+                    item(key = "note-missions") { noteMissions() }
+                }
                 items(detail.transcript, key = { it.id }) { line ->
                     if (editing) {
                         EditableLine(
@@ -348,6 +335,48 @@ fun TranscriptScreen(
                 TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") }
             },
         )
+    }
+}
+
+private fun draftsOf(transcript: List<TranscriptSegment>) =
+    mutableStateMapOf<String, TranscriptEdit>().apply {
+        transcript.forEach { put(it.id, TranscriptEdit(it.content, it.speaker ?: "")) }
+    }
+
+/** Keeps only the lines that differ: saved state has a size limit and a transcript is long. */
+internal fun draftsSaver(transcript: List<TranscriptSegment>) =
+    listSaver<SnapshotStateMap<String, TranscriptEdit>, String>(
+        save = { drafts ->
+            val heard = draftsOf(transcript)
+            drafts.filter { (id, draft) -> draft != heard[id] }
+                .flatMap { (id, draft) -> listOf(id, draft.content, draft.speaker) }
+        },
+        restore = { kept ->
+            draftsOf(transcript).apply {
+                kept.chunked(3).forEach { (id, content, speaker) -> put(id, TranscriptEdit(content, speaker)) }
+            }
+        },
+    )
+
+@Composable
+private fun EditingHelp(blank: Boolean) {
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+            Text(
+                // Said plainly, because the assumption it corrects — that editing changes the
+                // recording — is the one that stops people fixing anything.
+                "The recording does not change. What the model heard is kept, and you can put " +
+                    "it back.",
+                style = MaterialTheme.typography.bodySmall,
+            )
+            if (blank) {
+                Text(
+                    "A line cannot be emptied — correct the words instead.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
+        }
     }
 }
 
@@ -513,7 +542,7 @@ private fun EditableLine(
         OutlinedTextField(
             value = draft.content,
             onValueChange = { onChange(draft.copy(content = it)) },
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().fitAboveKeyboard(),
             textStyle = MaterialTheme.typography.bodyMedium,
             isError = draft.content.isBlank(),
         )
@@ -577,7 +606,7 @@ private fun CiteDialog(
                     value = statement,
                     onValueChange = { statement = it },
                     label = { Text("Claim") },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().fitAboveKeyboard(),
                 )
                 Picker(
                     label = "Mission",

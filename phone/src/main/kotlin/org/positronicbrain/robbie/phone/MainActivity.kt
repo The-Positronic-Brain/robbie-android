@@ -35,6 +35,7 @@ import org.positronicbrain.robbie.phone.audio.RecordingService
 import org.positronicbrain.robbie.phone.notify.Notifier
 import org.positronicbrain.robbie.phone.sync.InboxWorker
 import org.positronicbrain.robbie.phone.sync.UploadWorker
+import org.positronicbrain.robbie.phone.ui.AboveKeyboard
 import org.positronicbrain.robbie.phone.ui.NotesViewModel
 import org.positronicbrain.robbie.phone.ui.PairScreen
 import org.positronicbrain.robbie.phone.ui.RobbieNavHost
@@ -90,162 +91,164 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             RobbieTheme {
-                val app = application as RobbieApp
-                val model: NotesViewModel = viewModel(
-                    factory = object : ViewModelProvider.Factory {
-                        @Suppress("UNCHECKED_CAST")
-                        override fun <T : ViewModel> create(modelClass: Class<T>): T =
-                            NotesViewModel(app) as T
-                    },
-                )
-                val state by model.state.collectAsState()
-                DisposableEffect(model) {
-                    val resumed = LifecycleEventObserver { _, event ->
-                        if (event == Lifecycle.Event.ON_RESUME) model.onResume()
-                    }
-                    lifecycle.addObserver(resumed)
-                    onDispose { lifecycle.removeObserver(resumed) }
-                }
-                val recorder by app.capture.state.collectAsState()
-                // Starting counts: the button already shows Stop, which is what a tap then does.
-                val recording = recorder.phase == CapturePhase.STARTING ||
-                    recorder.phase == CapturePhase.RECORDING
-                val scope = rememberCoroutineScope()
-
-                var elapsed by remember { mutableLongStateOf(0L) }
-                var amplitude by remember { mutableIntStateOf(0) }
-                /*
-                 * The elapsed time is measured from the service's own start point, not from
-                 * when this screen noticed. A rotation, or coming back to a recording already
-                 * in progress, must not restart the clock.
-                 *
-                 * The level is read on the same loop, and only here: `getMaxAmplitude` resets
-                 * its own counter on every call, so a second reader would halve both.
-                 */
-                LaunchedEffect(recorder.phase) {
-                    // Read only while recording: the recorder is closed off this thread.
-                    while (app.capture.phase == CapturePhase.RECORDING) {
-                        elapsed = SystemClock.elapsedRealtime() - recorder.startedAt
-                        amplitude = RecordingService.currentAmplitude()
-                        delay(100)
-                    }
-                    elapsed = 0
-                    amplitude = 0
-                }
-
-                // MediaPlayer has no position callback, so the playhead is polled — but only
-                // while something is actually playing, so an idle screen costs nothing.
-                val playback by player.state.collectAsState()
-                LaunchedEffect(playback.playing) {
-                    while (playback.playing) {
-                        player.tick()
-                        delay(200)
-                    }
-                }
-
-                if (!state.paired) {
-                    PairScreen(
-                        loading = state.loading,
-                        error = state.error,
-                        defaultName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
-                        scanned = model.scannedPairing,
-                        onScanned = model::scanned,
-                        onPair = { baseUrl, code, name ->
-                            model.pair(baseUrl, code, name)
-                            // Asked here rather than on first launch: a permission prompt
-                            // before the app has done anything is one people refuse.
-                            ensureNotificationPermission()
+                AboveKeyboard {
+                    val app = application as RobbieApp
+                    val model: NotesViewModel = viewModel(
+                        factory = object : ViewModelProvider.Factory {
+                            @Suppress("UNCHECKED_CAST")
+                            override fun <T : ViewModel> create(modelClass: Class<T>): T =
+                                NotesViewModel(app) as T
                         },
                     )
-                } else {
-                    // Inside this branch, so unpairing discards the back stack and whatever
-                    // was typed on any of its screens.
-                    val navController = rememberNavController()
-                    // Tapping the notification in the shade is reading it. Consumed once, so
-                    // rotating the screen does not send the same mark twice.
-                    LaunchedEffect(pendingNotificationId) {
-                        pendingNotificationId?.let {
-                            model.markRead(listOf(it))
-                            pendingNotificationId = null
+                    val state by model.state.collectAsState()
+                    DisposableEffect(model) {
+                        val resumed = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) model.onResume()
+                        }
+                        lifecycle.addObserver(resumed)
+                        onDispose { lifecycle.removeObserver(resumed) }
+                    }
+                    val recorder by app.capture.state.collectAsState()
+                    // Starting counts: the button already shows Stop, which is what a tap then does.
+                    val recording = recorder.phase == CapturePhase.STARTING ||
+                        recorder.phase == CapturePhase.RECORDING
+                    val scope = rememberCoroutineScope()
+
+                    var elapsed by remember { mutableLongStateOf(0L) }
+                    var amplitude by remember { mutableIntStateOf(0) }
+                    /*
+                     * The elapsed time is measured from the service's own start point, not from
+                     * when this screen noticed. A rotation, or coming back to a recording already
+                     * in progress, must not restart the clock.
+                     *
+                     * The level is read on the same loop, and only here: `getMaxAmplitude` resets
+                     * its own counter on every call, so a second reader would halve both.
+                     */
+                    LaunchedEffect(recorder.phase) {
+                        // Read only while recording: the recorder is closed off this thread.
+                        while (app.capture.phase == CapturePhase.RECORDING) {
+                            elapsed = SystemClock.elapsedRealtime() - recorder.startedAt
+                            amplitude = RecordingService.currentAmplitude()
+                            delay(100)
+                        }
+                        elapsed = 0
+                        amplitude = 0
+                    }
+
+                    // MediaPlayer has no position callback, so the playhead is polled — but only
+                    // while something is actually playing, so an idle screen costs nothing.
+                    val playback by player.state.collectAsState()
+                    LaunchedEffect(playback.playing) {
+                        while (playback.playing) {
+                            player.tick()
+                            delay(200)
                         }
                     }
 
-                    // A tapped notification lands on the note it was about, not on the list.
-                    // Consumed once, so rotating the screen does not navigate again.
-                    LaunchedEffect(pendingNote) {
-                        pendingNote?.let {
-                            navController.navigate(Routes.note(it))
-                            pendingNote = null
-                        }
-                    }
-
-                    // Shared text opens in the editor, to be read and saved by the person: a
-                    // share sheet is one tap from the wrong app, so nothing is saved unseen.
-                    LaunchedEffect(pendingShare) {
-                        pendingShare?.let {
-                            model.offerSharedDraft(it)
-                            navController.navigate(Routes.WRITE)
-                            pendingShare = null
-                        }
-                    }
-
-                    RobbieNavHost(
-                        navController = navController,
-                        state = state,
-                        model = model,
-                        player = player,
-                        recording = recording,
-                        elapsedMs = elapsed,
-                        amplitude = amplitude,
-                        // Read through a counter that changes when the dialog returns, so the
-                        // banner in Settings disappears the moment the person grants it.
-                        notificationsPermitted = permissionAsked.let { app.notifier.permitted() },
-                        serverAddress = app.credentials.load()?.baseUrl,
-                        recordingSpaceId = recorder.spaceId,
-                        onUnpaired = {
-                            // Stopped, not dropped: it is filed for the person who started it.
-                            // Even before the microphone is open: that start is then dropped.
-                            app.capture.stop()
-                            player.release()
-                            pendingNote = null
-                            pendingNotificationId = null
-                            pendingShare = null
-                        },
-                        onToggleRecording = { title, diarize ->
-                            // The home screen lets a title and the voices switch be set while
-                            // recording, so they go with the stop.
-                            RecordingService.toggle(this@MainActivity, title, diarize) {
-                                if (ensurePermissions()) {
-                                    model.captureTarget()?.let { model.newRecordingFile() to it }
-                                } else {
-                                    null
-                                }
+                    if (!state.paired) {
+                        PairScreen(
+                            loading = state.loading,
+                            error = state.error,
+                            defaultName = "${Build.MANUFACTURER} ${Build.MODEL}".trim(),
+                            scanned = model.scannedPairing,
+                            onScanned = model::scanned,
+                            onPair = { baseUrl, code, name ->
+                                model.pair(baseUrl, code, name)
+                                // Asked here rather than on first launch: a permission prompt
+                                // before the app has done anything is one people refuse.
+                                ensureNotificationPermission()
+                            },
+                        )
+                    } else {
+                        // Inside this branch, so unpairing discards the back stack and whatever
+                        // was typed on any of its screens.
+                        val navController = rememberNavController()
+                        // Tapping the notification in the shade is reading it. Consumed once, so
+                        // rotating the screen does not send the same mark twice.
+                        LaunchedEffect(pendingNotificationId) {
+                            pendingNotificationId?.let {
+                                model.markRead(listOf(it))
+                                pendingNotificationId = null
                             }
-                        },
-                        captureState = recorder,
-                        onToggleMissionRecording = { missionId, spaceId ->
-                            if (recording) {
-                                // Stop only: a title typed on the home screen is kept.
+                        }
+
+                        // A tapped notification lands on the note it was about, not on the list.
+                        // Consumed once, so rotating the screen does not navigate again.
+                        LaunchedEffect(pendingNote) {
+                            pendingNote?.let {
+                                navController.navigate(Routes.note(it))
+                                pendingNote = null
+                            }
+                        }
+
+                        // Shared text opens in the editor, to be read and saved by the person: a
+                        // share sheet is one tap from the wrong app, so nothing is saved unseen.
+                        LaunchedEffect(pendingShare) {
+                            pendingShare?.let {
+                                model.offerSharedDraft(it)
+                                navController.navigate(Routes.WRITE)
+                                pendingShare = null
+                            }
+                        }
+
+                        RobbieNavHost(
+                            navController = navController,
+                            state = state,
+                            model = model,
+                            player = player,
+                            recording = recording,
+                            elapsedMs = elapsed,
+                            amplitude = amplitude,
+                            // Read through a counter that changes when the dialog returns, so the
+                            // banner in Settings disappears the moment the person grants it.
+                            notificationsPermitted = permissionAsked.let { app.notifier.permitted() },
+                            serverAddress = app.credentials.load()?.baseUrl,
+                            recordingSpaceId = recorder.spaceId,
+                            onUnpaired = {
+                                // Stopped, not dropped: it is filed for the person who started it.
+                                // Even before the microphone is open: that start is then dropped.
                                 app.capture.stop()
-                            } else {
-                                RecordingService.toggle(this@MainActivity, "", false) {
+                                player.release()
+                                pendingNote = null
+                                pendingNotificationId = null
+                                pendingShare = null
+                            },
+                            onToggleRecording = { title, diarize ->
+                                // The home screen lets a title and the voices switch be set while
+                                // recording, so they go with the stop.
+                                RecordingService.toggle(this@MainActivity, title, diarize) {
                                     if (ensurePermissions()) {
-                                        model.missionRecordingTarget(missionId, spaceId)
-                                            ?.let { model.newRecordingFile() to it }
+                                        model.captureTarget()?.let { model.newRecordingFile() to it }
                                     } else {
                                         null
                                     }
                                 }
-                            }
-                        },
-                        onDescribeRecording = { title, diarize ->
-                            app.capture.describe(title, diarize)
-                        },
-                        onRequestNotificationPermission = { ensureNotificationPermission() },
-                        onLoadPlayback = { evidenceId ->
-                            scope.launch { player.load(evidenceId, app.client(), cacheDir) }
-                        },
-                    )
+                            },
+                            captureState = recorder,
+                            onToggleMissionRecording = { missionId, spaceId ->
+                                if (recording) {
+                                    // Stop only: a title typed on the home screen is kept.
+                                    app.capture.stop()
+                                } else {
+                                    RecordingService.toggle(this@MainActivity, "", false) {
+                                        if (ensurePermissions()) {
+                                            model.missionRecordingTarget(missionId, spaceId)
+                                                ?.let { model.newRecordingFile() to it }
+                                        } else {
+                                            null
+                                        }
+                                    }
+                                }
+                            },
+                            onDescribeRecording = { title, diarize ->
+                                app.capture.describe(title, diarize)
+                            },
+                            onRequestNotificationPermission = { ensureNotificationPermission() },
+                            onLoadPlayback = { evidenceId ->
+                                scope.launch { player.load(evidenceId, app.client(), cacheDir) }
+                            },
+                        )
+                    }
                 }
             }
         }

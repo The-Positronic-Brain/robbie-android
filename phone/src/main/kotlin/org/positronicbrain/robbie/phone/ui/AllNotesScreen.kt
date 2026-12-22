@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -95,7 +94,7 @@ fun AllNotesScreen(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = { RobbieTopBar("All notes", onBack) },
     ) { padding ->
-        Column(Modifier.padding(padding).imePadding().fillMaxSize()) {
+        Column(Modifier.padding(padding).fillMaxSize()) {
             OutlinedTextField(
                 value = all.text,
                 onValueChange = onSearch,
