@@ -2,6 +2,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.FlowRow
 import org.positronicbrain.robbie.core.refusedAccept
 import org.positronicbrain.robbie.core.ReviewClaim
@@ -74,6 +75,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -1424,6 +1426,7 @@ private fun CaptureDock(
                     description = "Write a note",
                     enabled = !recording,
                     onClick = onWrite,
+                    modifier = Modifier.weight(1f),
                 )
                 RecordOrb(
                     recording = recording,
@@ -1437,6 +1440,7 @@ private fun CaptureDock(
                     description = "Search your notes",
                     enabled = !recording,
                     onClick = onOpenSearch,
+                    modifier = Modifier.weight(1f),
                 )
             }
         }
@@ -1444,11 +1448,18 @@ private fun CaptureDock(
 }
 
 @Composable
-private fun DockAction(icon: Int, label: String, description: String, enabled: Boolean, onClick: () -> Unit) {
+private fun DockAction(
+    icon: Int,
+    label: String,
+    description: String,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val alpha by animateFloatAsState(if (enabled) 1f else 0.38f, label = "dock-alpha")
     Column(
         horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(18.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .clearAndSetSemantics {
@@ -1456,7 +1467,6 @@ private fun DockAction(icon: Int, label: String, description: String, enabled: B
                 role = Role.Button
                 if (!enabled) stateDescription = "Unavailable while recording"
             }
-            .widthIn(min = 76.dp)
             .heightIn(min = 64.dp)
             .padding(top = 8.dp),
     ) {
@@ -1467,10 +1477,16 @@ private fun DockAction(icon: Int, label: String, description: String, enabled: B
             modifier = Modifier.size(24.dp),
         )
         Spacer(Modifier.height(4.dp))
+        // One word beside the orb: at the largest text on a narrow phone it shrinks, not breaks.
+        val style = MaterialTheme.typography.labelLarge
+        var shrink by remember(LocalDensity.current, LocalConfiguration.current) { mutableFloatStateOf(1f) }
         Text(
             label,
-            style = MaterialTheme.typography.labelLarge,
+            style = style.copy(fontSize = style.fontSize * shrink),
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
+            maxLines = 1,
+            softWrap = false,
+            onTextLayout = { if (it.didOverflowWidth && shrink > 0.5f) shrink *= 0.9f },
         )
     }
 }

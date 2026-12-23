@@ -2,6 +2,8 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.unnamedNotice
+import org.positronicbrain.robbie.core.voicesShown
 import org.positronicbrain.robbie.core.refusedAccept
 import org.positronicbrain.robbie.core.NEWER_PROPOSAL_WAITING
 import org.positronicbrain.robbie.core.PROPOSAL_REPLACED
@@ -85,6 +87,7 @@ fun ReviewScreen(
     onRefresh: () -> Unit,
     onAccept: (ReviewClaim, replaceOld: Boolean) -> Unit,
     onWithdraw: (ReviewClaim) -> Unit,
+    onNameVoices: (evidenceId: String) -> Unit,
     onDismissMessage: () -> Unit,
 ) {
     LaunchedEffect(Unit) { onRefresh() }
@@ -176,6 +179,7 @@ fun ReviewScreen(
                             queued = waiting[claim.id],
                             onAccept = { replaceOld -> onAccept(claim, replaceOld) },
                             onWithdraw = { confirmWithdraw = claim },
+                            onNameVoices = onNameVoices,
                         )
                     }
                 }
@@ -188,6 +192,7 @@ fun ReviewScreen(
                             queued = waiting[claim.id],
                             onAccept = { replaceOld -> onAccept(claim, replaceOld) },
                             onWithdraw = { confirmWithdraw = claim },
+                            onNameVoices = onNameVoices,
                         )
                     }
                 }
@@ -256,6 +261,7 @@ private fun ClaimCard(
     queued: String?,
     onAccept: (replaceOld: Boolean) -> Unit,
     onWithdraw: () -> Unit,
+    onNameVoices: (String) -> Unit,
 ) {
     val g = graphColors
     Surface(
@@ -272,7 +278,7 @@ private fun ClaimCard(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val old = claim.correctionOf
-            if (old != null) Comparison(old.statement, claim.statement)
+            if (old != null) Comparison(voicesShown(old.statement), voicesShown(claim.statement))
             Row {
                 if (old == null) {
                     ClaimGlyph(
@@ -282,7 +288,7 @@ private fun ClaimCard(
                     androidx.compose.foundation.layout.Spacer(Modifier.width(10.dp))
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (old == null) Text(claim.statement, style = MaterialTheme.typography.bodyLarge)
+                    if (old == null) Text(voicesShown(claim.statement), style = MaterialTheme.typography.bodyLarge)
                     SpaceTag(claim.spaceId)
                     Text(
                         describe(claim),
@@ -299,9 +305,23 @@ private fun ClaimCard(
                     sourceCorrectedNotice(claim.sourceCorrected, claim.inDoubt)?.let {
                         Text(it, style = MaterialTheme.typography.bodySmall, color = g.doubt)
                     }
+                    unnamedNotice(claim.statement)?.takeUnless { claim.inDoubt }?.let {
+                        Text(
+                            it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        claim.evidenceId?.let { note ->
+                            TextButton(
+                                onClick = { onNameVoices(note) },
+                                // Flush with the words above it.
+                                contentPadding = PaddingValues(vertical = 8.dp),
+                            ) { Text("Name voices") }
+                        }
+                    }
                     claim.replaces.forEach {
                         Text(
-                            "Replaces: ${it.statement}",
+                            "Replaces: ${voicesShown(it.statement)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )

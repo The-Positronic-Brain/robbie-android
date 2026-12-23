@@ -5,6 +5,8 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.unnamedNotice
+import org.positronicbrain.robbie.core.voicesShown
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -128,18 +130,18 @@ fun MissionDestination(spaceId: String, missionTitle: String?, modifier: Modifie
 
 /** The claims a linked note supports, each with its own standing: linking accepts nothing. */
 @Composable
-private fun LinkedClaims(claims: List<LinkedNoteClaim>) {
+private fun LinkedClaims(claims: List<LinkedNoteClaim>, onNameVoices: (() -> Unit)?) {
     claims.take(CLAIMS_SHOWN).forEach { claim ->
         val standing = when {
             claim.needsReviewReason != null -> ClaimStanding.IN_DOUBT
             claim.reviewState == "accepted" -> ClaimStanding.HELD
             else -> ClaimStanding.PROPOSED
         }
-        Row(Modifier.semantics(mergeDescendants = true) { }) {
+        Row {
             ClaimGlyph(standing, Modifier.size(28.dp))
             Spacer(Modifier.width(6.dp))
             Column(Modifier.weight(1f)) {
-                Text(claim.statement, style = MaterialTheme.typography.bodySmall)
+                Text(voicesShown(claim.statement), style = MaterialTheme.typography.bodySmall)
                 Text(
                     standing.label,
                     style = MaterialTheme.typography.labelSmall,
@@ -147,6 +149,12 @@ private fun LinkedClaims(claims: List<LinkedNoteClaim>) {
                 )
                 sourceCorrectedNotice(claim.sourceCorrected, claim.reviewState == "accepted")?.let {
                     Text(it, style = MaterialTheme.typography.labelSmall, color = graphColors.doubt)
+                }
+                unnamedNotice(claim.statement)?.takeIf { claim.reviewState != "accepted" }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    onNameVoices?.let { name ->
+                        TextButton(onClick = name, contentPadding = PaddingValues(vertical = 8.dp)) { Text("Name voices") }
+                    }
                 }
             }
         }
@@ -157,7 +165,13 @@ private fun LinkedClaims(claims: List<LinkedNoteClaim>) {
 private const val CLAIMS_SHOWN = 3
 
 @Composable
-private fun LinkedNoteCard(note: MissionNoteRow, writable: Boolean, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun LinkedNoteCard(
+    note: MissionNoteRow,
+    writable: Boolean,
+    onOpen: () -> Unit,
+    onNameVoices: () -> Unit,
+    onRemove: () -> Unit,
+) {
     Surface(
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surface,
@@ -187,7 +201,7 @@ private fun LinkedNoteCard(note: MissionNoteRow, writable: Boolean, onOpen: () -
                     )
                 }
             }
-            LinkedClaims(note.claims)
+            LinkedClaims(note.claims, onNameVoices.takeIf { writable && !note.waiting && note.kind == NOTE_KIND_AUDIO })
             if (writable && !note.waiting) {
                 TextButton(
                     onClick = onRemove,
@@ -258,6 +272,7 @@ fun LazyListScope.missionNoteSections(
     queuedEntities: List<String>?,
     entities: List<EntitySummary>?,
     onOpenNote: (String) -> Unit,
+    onNameVoices: (String) -> Unit,
     onDecide: (NoteDecision, evidenceId: String, seen: Int?) -> Unit,
     onEditEntities: () -> Unit,
 ) {
@@ -275,6 +290,7 @@ fun LazyListScope.missionNoteSections(
             note,
             writable = canWriteIn(spaceId),
             onOpen = { onOpenNote(note.evidenceId) },
+            onNameVoices = { onNameVoices(note.evidenceId) },
             onRemove = { onDecide(NoteDecision.UNLINK_NOTE, note.evidenceId, note.decisionVersion) },
         )
     }

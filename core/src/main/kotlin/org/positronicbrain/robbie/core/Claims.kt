@@ -46,7 +46,7 @@ fun refusedAccept(command: PendingCommand, review: List<ReviewClaim>?): RefusedA
         ?: replaced?.statement
         ?: review.orEmpty().firstOrNull { it.id == id }?.statement
     return RefusedAccept(
-        title = words ?: "A claim you accepted",
+        title = words?.let(::voicesShown) ?: "A claim you accepted",
         reason = if (replaced != null) NEWER_PROPOSAL_WAITING else command.refusedReason,
     )
 }

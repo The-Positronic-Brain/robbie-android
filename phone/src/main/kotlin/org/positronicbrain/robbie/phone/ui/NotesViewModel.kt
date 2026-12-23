@@ -1,5 +1,10 @@
 package org.positronicbrain.robbie.phone.ui
 
+import kotlinx.coroutines.CancellationException
+import org.positronicbrain.robbie.core.withQueued
+import org.positronicbrain.robbie.core.namingPatches
+import org.positronicbrain.robbie.core.applyCorrection
+import org.positronicbrain.robbie.core.TranscriptPatch
 import org.positronicbrain.robbie.core.moveProblem
 import org.positronicbrain.robbie.core.movedTo
 import org.positronicbrain.robbie.core.after
@@ -239,6 +244,8 @@ data class NotesState(
     /** A short confirmation to show once, then dismiss. */
     val message: String? = null,
     val savingTranscript: Boolean = false,
+    /** The voices of the open note being named. */
+    val namingVoices: VoiceNaming? = null,
     /**
      * The screen is showing what the phone remembered, not what the server currently holds.
      *
@@ -275,6 +282,14 @@ data class NotesState(
     val deletion: PendingDeletion? = null,
     /** The ids a note just deleted was shown under: its screen closes and says so. */
     val deleted: Set<String> = emptySet(),
+)
+
+/** [focus] is the label whose field starts with the cursor, when one was tapped. */
+data class VoiceNaming(
+    val evidenceId: String,
+    val focus: String? = null,
+    val busy: Boolean = false,
+    val error: String? = null,
 )
 
 data class PendingDeletion(
@@ -1309,8 +1324,10 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
             val cached = app.cache.transcript(evidenceId)
             if (started != pairing || !noteRequests.isCurrent(request)) return@launch
             if (cached != null && note != null) {
+                val waiting = withQueued(cached, evidenceId, commands.all().filter { it.accountId == account })
+                if (started != pairing || !noteRequests.isCurrent(request)) return@launch
                 _state.value = _state.value.copy(
-                    open = detailOf(note, cached),
+                    open = detailOf(note, waiting),
                     openingNote = false,
                     error = null,
                 )
@@ -1325,8 +1342,16 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
                 return@launch
             }
             runCatching { client.voiceNote(evidenceId) }
-                .onSuccess {
+                .onSuccess { answer ->
                     if (started != pairing) return@onSuccess
+                    // What is still waiting to be sent is not in the answer yet.
+                    val it = answer.copy(
+                        transcript = withQueued(
+                            answer.transcript,
+                            evidenceId,
+                            commands.all().filter { command -> command.accountId == account },
+                        ),
+                    )
                     cacheIfCurrent(started) {
                         // The row first: a transcript no row holds is pruned.
                         account?.let { owner -> app.cache.putOpened(owner, item ?: it.asNote()) }
@@ -1393,7 +1418,7 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
 
     fun closeDetail() {
         noteRequests.next()
-        _state.value = _state.value.copy(open = null, written = null, openingNote = false)
+        _state.value = _state.value.copy(open = null, written = null, openingNote = false, namingVoices = null)
         closeNoteMissions()
     }
 
@@ -1415,59 +1440,116 @@ class NotesViewModel(private val app: RobbieApp) : ViewModel() {
      */
     fun saveTranscript(evidenceId: String, edits: Map<String, TranscriptEdit>) {
         val detail = _state.value.open ?: return
-        val started = pairing
         val patches = transcriptPatches(detail.transcript, edits)
         if (patches.isEmpty()) return
-        val account = app.accounts.current
-
         viewModelScope.launch {
-            if (started != pairing) return@launch
-            _state.value = _state.value.copy(savingTranscript = true, error = null)
-
-            val command = transcriptCorrectionCommand(detail.spaceId, evidenceId, patches).copy(accountId = account)
-            commands.insert(command)
-            // Show the person their own edit immediately. Without this a line they just fixed
-            // still reads the way the machine heard it until the phone finds signal, which is
-            // indistinguishable from the edit having been thrown away.
-            cacheIfCurrent(started) { app.cache.applyCorrectionLocally(evidenceId, patches) }
-            if (started != pairing) return@launch
-
-            val result = app.commands.drain()
-            if (started != pairing) return@launch
-            // A correction made with no signal used to have nothing scheduled to send it: only
-            // recording enqueued a worker, so a person who corrected a transcript and did not
-            // then record anything waited until the next cold start.
-            if (result.deferred > 0) UploadWorker.enqueue(app)
-
-            // The server decides which lines count as corrected and which went back to the
-            // model's own words, so its answer replaces the local one as soon as there is one.
-            val fresh = runCatching { app.client()?.voiceNote(evidenceId) }.getOrNull()
-            if (started != pairing) return@launch
-            fresh?.let { cacheIfCurrent(started) { app.cache.putTranscript(it) } }
-            if (started != pairing) return@launch
-            val shown = fresh
-                ?: app.cache.transcript(evidenceId)?.let { detail.copy(transcript = it) }
-            if (started != pairing) return@launch
-
-            val refused = if (result.refused > 0) commands.refusedReason(command.clientCommandId) else null
-            // Only a server with ADR 0028 takes a correction to the claims made from the old words.
-            val checksClaims = refused == null && result.deferred == 0 && rereadSupported()
-            if (started != pairing) return@launch
-
+            val done = correct(detail, listOf(patches)) ?: return@launch
             _state.value = _state.value.copy(
-                // Only over the same note: the person may have opened another while this was sent.
-                open = _state.value.open?.let { if (it.id == evidenceId) shown ?: it else it },
-                savingTranscript = false,
-                message = when {
-                    refused != null -> null
-                    result.deferred > 0 -> "Saved on this phone. It will reach the brain when there is signal."
-                    checksClaims -> "Corrected. Any proposals made from it are being refreshed."
-                    else -> "Corrected."
-                },
-                error = refused ?: _state.value.error,
+                message = done.message,
+                error = done.refused ?: _state.value.error,
             )
-            if (result.sent > 0) refresh()
         }
+    }
+
+    fun askVoices(evidenceId: String, focus: String? = null) {
+        _state.value = _state.value.copy(namingVoices = VoiceNaming(evidenceId, focus))
+    }
+
+    fun closeVoices() {
+        if (_state.value.namingVoices?.busy != true) _state.value = _state.value.copy(namingVoices = null)
+    }
+
+    /** The same correction as any other, for every line of each voice renamed. */
+    fun saveVoices(names: Map<String, String>) {
+        val asked = _state.value.namingVoices?.takeUnless { it.busy } ?: return
+        val detail = _state.value.open?.takeIf { it.id == asked.evidenceId } ?: return
+        val batches = namingPatches(detail.transcript, names)
+        if (batches.isEmpty()) return
+        val started = pairing
+        _state.value = _state.value.copy(namingVoices = asked.copy(busy = true, error = null))
+        viewModelScope.launch {
+            val done = try {
+                correct(detail, batches) ?: return@launch
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                Corrected(refused = error.message ?: "The names could not be saved.")
+            }
+            if (started != pairing) return@launch
+            // Still asked about the same note: the person may have left it meanwhile.
+            val open = _state.value.namingVoices?.takeIf { it.evidenceId == asked.evidenceId }
+            _state.value = _state.value.copy(
+                savingTranscript = false,
+                namingVoices = if (done.refused == null) null else open?.copy(busy = false, error = done.refused),
+                message = done.message,
+            )
+        }
+    }
+
+    private class Corrected(val message: String? = null, val refused: String? = null)
+
+    /** Null when the phone was paired again meanwhile. */
+    private suspend fun correct(detail: AudioEvidenceDetail, batches: List<List<TranscriptPatch>>): Corrected? {
+        val started = pairing
+        val account = app.accounts.current
+        val evidenceId = detail.id
+
+        _state.value = _state.value.copy(savingTranscript = true, error = null)
+
+        val mine = batches.map {
+            transcriptCorrectionCommand(detail.spaceId, evidenceId, it).copy(accountId = account)
+        }
+        mine.forEach { commands.insert(it) }
+        // Show the person their own edit immediately. Without this a line they just fixed
+        // still reads the way the machine heard it until the phone finds signal, which is
+        // indistinguishable from the edit having been thrown away.
+        cacheIfCurrent(started) { batches.forEach { app.cache.applyCorrectionLocally(evidenceId, it) } }
+        if (started != pairing) return null
+
+        app.commands.drain()
+        if (started != pairing) return null
+        val queued = commands.all().filter { it.accountId == account }
+        val ids = mine.map { it.clientCommandId }.toSet()
+        val waiting = queued.any { it.clientCommandId in ids && it.state == PendingCommand.STATE_PENDING }
+        // A correction made with no signal used to have nothing scheduled to send it: only
+        // recording enqueued a worker, so a person who corrected a transcript and did not
+        // then record anything waited until the next cold start.
+        if (waiting) UploadWorker.enqueue(app)
+        val refused = queued.firstOrNull { it.clientCommandId in ids && it.state == PendingCommand.STATE_REFUSED }
+            ?.let { it.refusedReason ?: "The brain refused that." }
+
+        // The server decides which lines count as corrected and which went back to the
+        // model's own words, so its answer replaces the local one as soon as there is one.
+        val fresh = runCatching { app.client()?.voiceNote(evidenceId) }.getOrNull()
+        if (started != pairing) return null
+        // With no answer, what was shown before plus whatever of this was not refused.
+        val local = batches.zip(mine)
+            .filter { (_, command) -> queued.none { it.clientCommandId == command.clientCommandId && it.state == PendingCommand.STATE_REFUSED } }
+            .fold(detail.transcript) { lines, (patches, _) -> applyCorrection(lines, patches) }
+        val base = fresh ?: detail.copy(transcript = local)
+        val shown = base.copy(transcript = withQueued(base.transcript, evidenceId, queued))
+        cacheIfCurrent(started) { app.cache.putTranscript(shown) }
+        if (started != pairing) return null
+
+        // Only a server with ADR 0028 takes a correction to the claims made from the old words.
+        val checksClaims = refused == null && !waiting && rereadSupported()
+        if (started != pairing) return null
+
+        _state.value = _state.value.copy(
+            // Only over the same note: the person may have opened another while this was sent.
+            open = _state.value.open?.let { if (it.id == evidenceId) shown else it },
+            savingTranscript = false,
+        )
+        if (refused == null && !waiting) refresh()
+        return Corrected(
+            message = when {
+                refused != null -> null
+                waiting -> "Saved on this phone. It will reach the brain when there is signal."
+                checksClaims -> "Corrected. Any proposals made from it are being refreshed."
+                else -> "Corrected."
+            },
+            refused = refused,
+        )
     }
 
     /**

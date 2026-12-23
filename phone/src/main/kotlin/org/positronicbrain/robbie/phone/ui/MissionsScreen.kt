@@ -5,6 +5,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.voicesShown
 import org.positronicbrain.robbie.core.offersDestinationChoice
 import org.positronicbrain.robbie.core.missionOrganization
 import androidx.compose.foundation.BorderStroke
@@ -640,6 +641,7 @@ fun MissionScreen(
     onUndo: (Undo) -> Unit,
     onUndoShown: (Undo) -> Unit,
     onOpenNote: (String) -> Unit,
+    onNameVoices: (String) -> Unit,
     onDecideNote: (NoteDecision, spaceId: String, evidenceId: String, seen: Int?) -> Unit,
     onLoadEntities: (spaceId: String) -> Unit,
     onSetEntities: (spaceId: String, List<String>) -> Unit,
@@ -758,6 +760,7 @@ fun MissionScreen(
                         queuedEntities = queuedAbout,
                         entities = entities,
                         onOpenNote = onOpenNote,
+                        onNameVoices = onNameVoices,
                         onDecide = { decision, note, seen -> onDecideNote(decision, m.spaceId, note, seen) },
                         onEditEntities = {
                             onLoadEntities(m.spaceId)
@@ -818,9 +821,9 @@ fun MissionScreen(
                     item(key = "dec-h") { ListHeading("Decisions", trailing = "${shown.recentDecisions.size}") }
                     items(shown.recentDecisions, key = { "dec-${it.id}" }) { d ->
                         Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-                            Text(d.title, style = MaterialTheme.typography.titleSmall)
+                            Text(voicesShown(d.title), style = MaterialTheme.typography.titleSmall)
                             if (d.statement.isNotBlank()) {
-                                Text(d.statement, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(voicesShown(d.statement), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                             d.decidedAt?.let { Text(relativeLabel(it), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
@@ -1037,10 +1040,10 @@ private fun ClaimLine(
         }
         Spacer(Modifier.width(10.dp))
         Column(Modifier.weight(1f)) {
-            Text(statement, style = MaterialTheme.typography.bodyLarge)
+            Text(voicesShown(statement), style = MaterialTheme.typography.bodyLarge)
             detail?.let {
                 Text(
-                    it,
+                    voicesShown(it),
                     style = MaterialTheme.typography.bodySmall,
                     color = when (standing) {
                         org.positronicbrain.robbie.core.ClaimStanding.CONTESTED -> g.danger
@@ -1088,7 +1091,7 @@ private fun TimelineRow(entry: TimelineEntry, last: Boolean, missionTitle: Strin
         Column(Modifier.weight(1f).padding(top = 4.dp, bottom = 12.dp)) {
             Text(line.text, style = MaterialTheme.typography.bodyMedium)
             line.detail?.let {
-                Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(voicesShown(it), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Text(relativeLabel(entry.occurredAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

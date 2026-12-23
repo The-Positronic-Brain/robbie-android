@@ -2,6 +2,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.voicesShown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -89,7 +90,7 @@ fun KnownScreen(
     var words by remember { mutableStateOf("") }
     var withdrawing by remember { mutableStateOf<Belief?>(null) }
     val waiting = queuedWithdrawals(queuedCommands)
-    val shown = beliefs.orEmpty().filter { containsFolded(it.statement, words) }
+    val shown = beliefs.orEmpty().filter { containsFolded(voicesShown(it.statement), words) }
 
     val scroll = androidx.compose.material3.TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     Scaffold(
@@ -256,7 +257,7 @@ private fun BeliefCard(belief: Belief, queued: Boolean, onWithdraw: () -> Unit) 
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(belief.statement, style = MaterialTheme.typography.bodyLarge)
+                Text(voicesShown(belief.statement), style = MaterialTheme.typography.bodyLarge)
                 SpaceTag(belief.spaceId)
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Memory Gold: a person accepted this, the one thing gold means.
@@ -302,7 +303,7 @@ internal fun WithdrawDialog(
         title = { Text("Withdraw this claim?") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text("“${belief.statement}”", style = MaterialTheme.typography.bodyMedium)
+                Text("“${voicesShown(belief.statement)}”", style = MaterialTheme.typography.bodyMedium)
                 Text(
                     "It is kept and marked withdrawn. Claims that rested on it are flagged for " +
                         "you to re-read, not withdrawn with it.",

@@ -2,6 +2,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.voicesShown
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -156,7 +157,7 @@ private fun NotificationRow(notification: Notification, onClick: () -> Unit) {
             )
             notification.body?.takeIf { it.isNotBlank() }?.let {
                 Text(
-                    it,
+                    voicesShown(it),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )

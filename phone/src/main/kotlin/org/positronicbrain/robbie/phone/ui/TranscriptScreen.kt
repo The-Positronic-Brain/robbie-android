@@ -1,7 +1,20 @@
-@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@file:OptIn(
+    androidx.compose.material3.ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
+)
 
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.FlowRow
+import org.positronicbrain.robbie.core.typedVoice
+import org.positronicbrain.robbie.core.voiceLabel
+import org.positronicbrain.robbie.core.hasUnnamedVoice
+import org.positronicbrain.robbie.core.voicesOf
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -93,6 +106,11 @@ fun TranscriptScreen(
     onSave: (Map<String, TranscriptEdit>) -> Unit,
     onCite: (TranscriptSegment, String, String?, String) -> Unit,
     onDismissMessage: () -> Unit,
+    /** The naming dialog, when it is up for this note. */
+    naming: VoiceNaming?,
+    onNameVoices: (focus: String?) -> Unit,
+    onSaveVoices: (Map<String, String>) -> Unit,
+    onCloseVoices: () -> Unit,
     undo: Undo?,
     onUndo: (Undo) -> Unit,
     onUndoShown: (Undo) -> Unit,
@@ -129,6 +147,8 @@ fun TranscriptScreen(
     val changed = transcriptPatches(detail.transcript, drafts).size
     val blanked = emptied(detail.transcript, drafts)
     val hasSpeakers = detail.transcript.any { it.speaker != null }
+    val labels = remember(detail.transcript) { voicesOf(detail.transcript).map { it.label } }
+    val unnamed = hasUnnamedVoice(detail.transcript)
 
     fun revertDrafts() {
         detail.transcript.forEach { line ->
@@ -159,8 +179,8 @@ fun TranscriptScreen(
     LaunchedEffect(currentLineId, editing, playback.playing) {
         if (!editing && playback.playing && currentLineId != null) {
             val index = detail.transcript.indexOfFirst { it.id == currentLineId }
-            // The first item is the note's missions.
-            if (index >= 0) listState.animateScrollToItem(index + 1)
+            // Before the lines: the note's missions, and the card while a voice has no name.
+            if (index >= 0) listState.animateScrollToItem(index + if (unnamed) 2 else 1)
         }
     }
 
@@ -270,6 +290,7 @@ fun TranscriptScreen(
                     item(key = "editing-help") { EditingHelp(blank = blanked.isNotEmpty()) }
                 } else {
                     item(key = "note-missions") { noteMissions() }
+                    if (unnamed) item(key = "voices") { NameVoicesCard { onNameVoices(null) } }
                 }
                 items(detail.transcript, key = { it.id }) { line ->
                     if (editing) {
@@ -282,6 +303,7 @@ fun TranscriptScreen(
                             // person" the field is empty, unexplained, and twice the size of
                             // the thing it sits under.
                             showSpeaker = hasSpeakers,
+                            labels = labels,
                             onChange = { drafts[line.id] = it },
                         )
                     } else {
@@ -294,12 +316,25 @@ fun TranscriptScreen(
                                 line.startMs?.let { onSeek(it) }
                             },
                             onCite = { citing = line },
+                            onName = onNameVoices,
                         )
                     }
                 }
                 if (!editing) onDelete?.let { item(key = "delete") { DeleteNoteButton(it) } }
             }
         }
+    }
+
+    if (naming != null && !editing) {
+        VoicesDialog(
+            naming = naming,
+            transcript = detail.transcript,
+            playback = playback,
+            onPlay = onSeek,
+            onPause = onTogglePlay,
+            onSave = onSaveVoices,
+            onCancel = onCloseVoices,
+        )
     }
 
     citing?.let { line ->
@@ -450,13 +485,13 @@ private fun PlayerBar(
 
 /** There is no pause glyph in `material-icons-core`, and two bars are not worth an artifact. */
 @Composable
-private fun PauseGlyph() {
+internal fun PauseGlyph(color: Color = MaterialTheme.colorScheme.onPrimaryContainer) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         repeat(2) {
             Box(
                 Modifier
                     .size(width = 4.dp, height = 16.dp)
-                    .background(MaterialTheme.colorScheme.onPrimaryContainer),
+                    .background(color),
             )
         }
     }
@@ -469,6 +504,7 @@ private fun ReadableLine(
     selected: Boolean,
     onTap: () -> Unit,
     onCite: () -> Unit,
+    onName: (String) -> Unit,
 ) {
     val background by animateColorAsState(
         when {
@@ -488,19 +524,25 @@ private fun ReadableLine(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
                 formatDuration((line.startMs ?: 0).toLong()),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            line.speaker?.let {
-                // `speaker_1` → `Voice 1`. Anonymous by construction (ADR 0018).
+            line.speaker?.let { label ->
+                val shown = voiceLabel(label)
                 Text(
-                    it.replace("speaker_", "Voice "),
+                    shown,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Name the voices") { onName(label) }
+                        .semantics { contentDescription = "Name $shown" },
                 )
             }
             if (line.corrected) {
@@ -533,6 +575,8 @@ private fun EditableLine(
     line: TranscriptSegment,
     draft: TranscriptEdit,
     showSpeaker: Boolean,
+    /** The note's voices, so that "Voice 2" typed back stays that voice. */
+    labels: List<String>,
     onChange: (TranscriptEdit) -> Unit,
 ) {
     Column(
@@ -557,8 +601,8 @@ private fun EditableLine(
         ) {
             if (showSpeaker) {
                 OutlinedTextField(
-                    value = draft.speaker,
-                    onValueChange = { onChange(draft.copy(speaker = it)) },
+                    value = voiceLabel(draft.speaker),
+                    onValueChange = { onChange(draft.copy(speaker = typedVoice(it, labels))) },
                     label = { Text("Voice") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -579,6 +623,21 @@ private fun EditableLine(
                     },
                 ) { Text("Restore") }
             }
+        }
+    }
+}
+
+@Composable
+private fun NameVoicesCard(onName: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("Who is speaking?", style = MaterialTheme.typography.titleSmall)
+            Text("Name the voices and Robbie rewrites its proposals.", style = MaterialTheme.typography.bodySmall)
+            Button(onClick = onName, modifier = Modifier.align(Alignment.End)) { Text("Name voices") }
         }
     }
 }

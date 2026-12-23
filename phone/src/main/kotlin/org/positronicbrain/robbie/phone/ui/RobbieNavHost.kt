@@ -1,5 +1,9 @@
 package org.positronicbrain.robbie.phone.ui
 
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import org.positronicbrain.robbie.core.hasUnnamedVoice
 import org.positronicbrain.robbie.core.moveTargets
 import org.positronicbrain.robbie.core.writable
 import android.widget.Toast
@@ -57,7 +61,7 @@ object Routes {
     const val SUGGESTIONS = "suggestions"
     const val MISSION_WRITE = "write/mission/{missionId}/{spaceId}"
     fun missionWrite(missionId: String, spaceId: String) = "write/mission/$missionId/$spaceId"
-    const val NOTE = "note/{evidenceId}"
+    const val NOTE = "note/{evidenceId}?voices={voices}"
     const val INBOX = "inbox"
     const val SETTINGS = "settings"
     const val REVIEW = "review"
@@ -70,7 +74,8 @@ object Routes {
     const val MISSION = "mission/{missionId}"
     const val QUESTIONS = "questions"
 
-    fun note(evidenceId: String) = "note/$evidenceId"
+    /** [nameVoices] opens the note with the naming dialog up. */
+    fun note(evidenceId: String, nameVoices: Boolean = false) = "note/$evidenceId?voices=$nameVoices"
     fun mission(missionId: String) = "mission/$missionId"
 }
 
@@ -209,7 +214,13 @@ fun RobbieNavHost(
 
         composable(
             Routes.NOTE,
-            arguments = listOf(navArgument("evidenceId") { type = NavType.StringType }),
+            arguments = listOf(
+                navArgument("evidenceId") { type = NavType.StringType },
+                navArgument("voices") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+            ),
         ) { entry ->
             val evidenceId = entry.arguments?.getString("evidenceId").orEmpty()
 
@@ -226,6 +237,14 @@ fun RobbieNavHost(
 
             val detail = state.open
             val written = state.written
+            // Asked for by the link that brought us here; once, so closing it keeps it closed.
+            var askVoices by rememberSaveable { mutableStateOf(entry.arguments?.getBoolean("voices") == true) }
+            LaunchedEffect(askVoices, detail?.id) {
+                if (askVoices && detail?.id == evidenceId && hasUnnamedVoice(detail.transcript)) {
+                    model.askVoices(evidenceId)
+                    askVoices = false
+                }
+            }
             // A row still on this phone is asked for by its own id until the server names it.
             // The missions under either kind of note, once the server has been asked.
             val noteMissions: @Composable (String, String) -> Unit = { noteId, spaceId ->
@@ -296,6 +315,10 @@ fun RobbieNavHost(
                     onTogglePlay = player::toggle,
                     onSeek = { player.seekTo(it) },
                     onSave = { edits -> model.saveTranscript(evidenceId, edits) },
+                    naming = state.namingVoices?.takeIf { it.evidenceId == detail.id },
+                    onNameVoices = { focus -> model.askVoices(evidenceId, focus) },
+                    onSaveVoices = model::saveVoices,
+                    onCloseVoices = model::closeVoices,
                     onCite = model::cite,
                     onDismissMessage = model::dismissMessage,
                     undo = state.undo,
@@ -407,6 +430,7 @@ fun RobbieNavHost(
                 onRefresh = { model.loadReview() },
                 onAccept = model::acceptClaim,
                 onWithdraw = model::withdrawClaim,
+                onNameVoices = { navController.navigate(Routes.note(it, nameVoices = true)) },
                 onDismissMessage = model::dismissMessage,
             )
         }
@@ -432,7 +456,7 @@ fun RobbieNavHost(
 
         composable(Routes.GRAPH) {
             GraphScreen(
-                graph = state.graph,
+                loaded = state.graph,
                 spaceChoice = state.graphSpace,
                 onChooseSpace = model::chooseGraphSpace,
                 layout = state.graphLayout,
@@ -529,6 +553,7 @@ fun RobbieNavHost(
                 onUndo = model::undoNoteDecision,
                 onUndoShown = model::undoShown,
                 onOpenNote = { navController.navigate(Routes.note(it)) },
+                onNameVoices = { navController.navigate(Routes.note(it, nameVoices = true)) },
                 onDecideNote = { decision, spaceId, note, seen ->
                     model.decideNote(decision, spaceId, missionId, note, seen)
                 },

@@ -273,6 +273,8 @@ data class ReviewClaim(
     val id: String,
     @SerialName("space_id") val spaceId: String,
     @SerialName("mission_id") val missionId: String? = null,
+    /** The note a proposal came from. Null from a server that does not say. */
+    @SerialName("evidence_id") val evidenceId: String? = null,
     val statement: String,
     @SerialName("claim_type") val claimType: String? = null,
     @SerialName("review_state") val reviewState: String,

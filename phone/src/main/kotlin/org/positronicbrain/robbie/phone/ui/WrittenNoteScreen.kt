@@ -2,6 +2,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.voicesShown
 import androidx.compose.foundation.clickable
 import org.positronicbrain.robbie.core.Asked
 import org.positronicbrain.robbie.core.askAgain
@@ -141,7 +142,7 @@ fun WrittenNoteScreen(
                                 ClaimGlyph(standing, Modifier.size(32.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Column {
-                                    Text(claim.label, style = MaterialTheme.typography.bodyMedium)
+                                    Text(voicesShown(claim.label), style = MaterialTheme.typography.bodyMedium)
                                     Text(
                                         standing.label,
                                         style = MaterialTheme.typography.labelMedium,

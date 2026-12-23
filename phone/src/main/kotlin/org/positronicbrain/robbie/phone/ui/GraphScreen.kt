@@ -5,6 +5,7 @@
 
 package org.positronicbrain.robbie.phone.ui
 
+import org.positronicbrain.robbie.core.voicesShown
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -187,7 +188,7 @@ private fun lerp(a: Camera, b: Camera, t: Float) = Camera(
  */
 @Composable
 fun GraphScreen(
-    graph: BeliefGraph?,
+    loaded: BeliefGraph?,
     layout: Map<String, GraphPoint>,
     loading: Boolean,
     error: String?,
@@ -202,6 +203,7 @@ fun GraphScreen(
     spaceChoice: String?,
     onChooseSpace: (String?) -> Unit,
 ) {
+    val graph = remember(loaded) { loaded?.voicesShown() }
     LaunchedEffect(Unit) { onRefresh() }
     val spaces = LocalSpaces.current.inDisplayOrder()
     val spaceColor = spaceColors(spaces)
